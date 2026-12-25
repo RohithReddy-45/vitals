@@ -3,6 +3,17 @@
 A system monitor and disk space explorer for the terminal. See what your machine is doing, and find
 out what is filling its disk, without leaving the shell.
 
+> [!WARNING]
+> **vitals is early alpha, and so is the language it is built with.** Expect bugs, rough edges and
+> breaking changes.
+>
+> - [Blood](https://github.com/anomalyco/blood) describes itself as early pre-alpha, with no backward
+>   compatibility before 1.0 and known gaps in its ownership checker. A newer Blood release may not
+>   build vitals.
+> - vitals can end processes and move files to the trash. Read the confirmation before pressing `y`.
+> - It comes with no warranty (see the [license](LICENSE)). Do not rely on it where a mistake would
+>   be costly.
+
 [![vitals: dashboard, themes and disk explorer](docs/media/vitals.webp)](docs/media/vitals-demo.mp4)
 
 [Watch the full demo](docs/media/vitals-demo.mp4) (100 seconds, recorded in a throwaway container
@@ -25,20 +36,23 @@ with made-up files).
 On Linux (x86-64 or arm64) or a Mac with Apple silicon:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Rohith-reddy-45/vitals/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/RohithReddy-45/vitals/main/install.sh | sh
 ```
 
 It downloads the latest release, verifies its checksum and puts `vitals` in `~/.local/bin`. On Linux
 it also adds a launcher entry and icon, so your desktop can list it. Read
 [install.sh](install.sh) first if you prefer, or download an archive from the
-[releases page](https://github.com/Rohith-reddy-45/vitals/releases) yourself.
+[releases page](https://github.com/RohithReddy-45/vitals/releases) yourself.
 
-To remove it:
+### Uninstall
 
 ```sh
-rm ~/.local/bin/vitals ~/.local/share/applications/vitals.desktop ~/.local/share/icons/hicolor/scalable/apps/vitals.svg
-rm -r ~/.config/vitals
+curl -fsSL https://raw.githubusercontent.com/RohithReddy-45/vitals/main/uninstall.sh | sh
 ```
+
+It removes the program, launcher entry and icon, and keeps your settings. To delete those as well,
+end the command with `| sh -s -- --purge` instead. From a downloaded archive or a clone, run
+`sh uninstall.sh`.
 
 ### Build from source
 
@@ -50,7 +64,7 @@ curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
 sh install.sh --version 0.0.23
 export PATH="$HOME/.blood/bin:$PATH"
 
-git clone https://github.com/Rohith-reddy-45/vitals
+git clone https://github.com/RohithReddy-45/vitals
 cd vitals
 blood build vitals.main -o vitals
 ```
@@ -140,7 +154,7 @@ What each system provides:
 | Disk read and write rates | yes | no | no |
 | GPU | Intel clock speed, AMD load | no | no |
 | Sizes in Space | allocated blocks | allocated blocks | file lengths |
-| Trash | `gio`, else the freedesktop trash | `trash`, else `~/.Trash` | Recycle Bin |
+| Trash | `gio`, else the freedesktop trash | the Mac's Trash | Recycle Bin |
 
 ## Configuration
 

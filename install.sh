@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs vitals from the GitHub releases, for Linux and Apple silicon Macs.
 #
-#   curl -fsSL https://raw.githubusercontent.com/Rohith-reddy-45/vitals/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/RohithReddy-45/vitals/main/install.sh | sh
 #
 # VITALS_VERSION=v0.1.0   install that release rather than the latest
 # VITALS_BIN_DIR=DIR      where the program goes (default ~/.local/bin)
@@ -21,7 +21,7 @@ fetch() {
 
 # Everything runs from here, so a half-downloaded script does nothing.
 main() {
-  repo=Rohith-reddy-45/vitals
+  repo=RohithReddy-45/vitals
   system=$(uname -s) machine=$(uname -m)
   case "$system-$machine" in
     Linux-x86_64) target=linux-x64 ;;
@@ -69,6 +69,7 @@ main() {
   fi
 
   echo "installed $("$bin/vitals" --version) to $bin/vitals"
+  echo "note: this is an early alpha, built with Blood, which is itself pre-alpha. Expect bugs."
   case ":$PATH:" in
     *":$bin:"*) ;;
     *) echo "add it to your PATH:  export PATH=\"$bin:\$PATH\"" ;;

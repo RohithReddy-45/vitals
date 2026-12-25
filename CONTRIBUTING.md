@@ -65,8 +65,11 @@ Do not commit binaries or `dist/`. By contributing you agree that your work is r
 4. Publish:
 
 ```sh
-gh release create vX.Y.Z dist/release/* --title "vitals X.Y.Z" --notes-file docs/release-notes/vX.Y.Z.md
+gh release create vX.Y.Z dist/release/* --title "vitals X.Y.Z (alpha)" --notes-file docs/release-notes/vX.Y.Z.md
 ```
+
+Do not add `--prerelease` while there is no stable release: `install.sh` downloads the "latest"
+release, and GitHub never counts a prerelease as latest.
 
 ## Re-recording the demo
 

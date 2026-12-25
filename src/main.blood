@@ -73,6 +73,7 @@ pub fn parse_options(args: Vec<str>) -> Options {
 
 priv const USAGE: str = """
 vitals: system monitor and disk space explorer
+Early alpha, built with Blood, which is itself pre-alpha: expect bugs and breaking changes.
 
 usage: vitals [options] [DIR]    open the monitor (DIR: open Space and scan it)
        vitals --dump [1-8] [--size WxH] [DIR]

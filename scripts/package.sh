@@ -22,7 +22,7 @@ for target in $targets; do
   dir=$stage/vitals-$target
   mkdir -p "$dir"
   cp "dist/vitals-$target" "$dir/vitals"
-  cp LICENSE README.md "$dir/"
+  cp LICENSE README.md uninstall.sh "$dir/"
   case "$target" in linux-*) cp assets/vitals.desktop assets/vitals.svg "$dir/" ;; esac
   # No user or group names from the build machine end up in the archive.
   tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner -czf "$out/vitals-$target.tar.gz" "vitals-$target"
