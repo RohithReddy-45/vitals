@@ -66,6 +66,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 git clone https://github.com/RohithReddy-45/vitals
 cd vitals
+blood pkg fetch                      # downloads the packages it uses, once
 blood build vitals.main -o vitals
 ```
 

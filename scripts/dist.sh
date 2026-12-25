@@ -8,6 +8,7 @@ dist=$root/dist
 work=${XDG_CACHE_HOME:-$HOME/.cache}/vitals-build
 mkdir -p "$dist" "$work"
 cd "$root"
+blood pkg fetch
 [ $# -gt 0 ] || set -- linux-x64 linux-arm64 macos-arm64 windows-x64
 
 for target in "$@"; do

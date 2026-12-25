@@ -11,6 +11,7 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.23 and Clang 16 or newe
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
 sh install.sh --version 0.0.23
 export PATH="$HOME/.blood/bin:$PATH"
+blood pkg fetch          # once, in the cloned repository
 ```
 
 Blood is pre-alpha and changes without backward compatibility, so use the version above.
