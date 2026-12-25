@@ -344,6 +344,21 @@ fn mount_table() -> Vec<MountPoint> needs { std.sys.Fs, std.sys.Process } {
     parse_mounts(std.sys.Fs.read_text("/proc/self/mounts") ?? "")
 }
 
+/// The blocks a directory itself occupies: none on Btrfs, typically 4 KiB on ext4.
+fn own_size(path: str) -> u64 needs { std.os.Libc } {
+    if std.os.target() is .Windows { return 0 }
+    try {
+        let dir = std.os.DirFd.open_dir(path)?
+        defer std.os.DirFd.close_quiet(move dir)
+        match measure(dir, ".", true) {
+            .Some(found) => found.0,
+            .None => 0,
+        }
+    } catch {
+        std.os.Errno { .. } => 0,
+    }
+}
+
 /// Walks `root`, returning allocated sizes (not apparent file lengths).
 pub fn scan(root: str, prog: Progress) -> Tree needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
     scan_folding(root, prog, FOLD_AFTER)
@@ -353,7 +368,7 @@ pub fn scan_folding(root: str, prog: Progress, fold_after: u64) -> Tree needs { 
     let started = std.perf.now_ns()
     let t = Tree { root: root.clone() }
     for name in kind_names() { t.kinds.push(Kind { name: name.clone() }) }
-    t.nodes.push(Node { name: root.clone(), dir: true })
+    t.nodes.push(Node { name: root.clone(), dir: true, size: own_size(root) })
     let mounts = mount_table()
     let home = source_of(mounts, root)
     let links: Set<str> = Set.new()
