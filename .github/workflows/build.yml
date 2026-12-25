@@ -4,8 +4,9 @@ on:
   push:
     branches: [main]
     paths-ignore: ["**.md", "docs/**", "assets/**"]
+  # Every pull request, whatever it changes: merging requires these checks, and a skipped run
+  # would leave the request waiting for them.
   pull_request:
-    paths-ignore: ["**.md", "docs/**", "assets/**"]
   workflow_dispatch:
 
 # A newer push makes the run for the older one pointless.
