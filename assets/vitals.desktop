@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=vitals
+GenericName=System Monitor
+Comment=Watch CPU, memory, disks and network, and find what is filling a disk
+Exec=vitals
+Icon=vitals
+Terminal=true
+Categories=System;Monitor;ConsoleOnly;
+Keywords=monitor;processes;cpu;memory;disk;space;

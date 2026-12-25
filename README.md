@@ -22,8 +22,28 @@ with made-up files).
 
 ## Install
 
-vitals is written in [Blood](https://github.com/anomalyco/blood) and builds from source. You need
-Blood 0.0.23 and Clang 16 or newer.
+On Linux (x86-64 or arm64) or a Mac with Apple silicon:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Rohith-reddy-45/vitals/main/install.sh | sh
+```
+
+It downloads the latest release, verifies its checksum and puts `vitals` in `~/.local/bin`. On Linux
+it also adds a launcher entry and icon, so your desktop can list it. Read
+[install.sh](install.sh) first if you prefer, or download an archive from the
+[releases page](https://github.com/Rohith-reddy-45/vitals/releases) yourself.
+
+To remove it:
+
+```sh
+rm ~/.local/bin/vitals ~/.local/share/applications/vitals.desktop ~/.local/share/icons/hicolor/scalable/apps/vitals.svg
+rm -r ~/.config/vitals
+```
+
+### Build from source
+
+vitals is written in [Blood](https://github.com/anomalyco/blood). You need Blood 0.0.23 and Clang 16
+or newer.
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
@@ -33,12 +53,10 @@ export PATH="$HOME/.blood/bin:$PATH"
 git clone https://github.com/Rohith-reddy-45/vitals
 cd vitals
 blood build vitals.main -o vitals
-install -Dm755 vitals ~/.local/bin/vitals
 ```
 
-A binary built this way needs a glibc at least as new as the build machine's. For a static binary
-that runs on any Linux distribution, including NixOS and Alpine, use
-[`scripts/dist.sh`](#building-for-other-systems).
+A binary built this way needs a glibc at least as new as the build machine's. The release downloads
+are static and do not.
 
 ## Usage
 
@@ -106,9 +124,9 @@ Mirage, GitHub Dark and Synthwave '84. Press `T` to preview them.
 | System | State |
 |---|---|
 | Linux x86-64 | Supported. Tested on an Arch-based desktop and in Alpine, Debian, Ubuntu, Fedora, Arch, openSUSE, Rocky, Void, NixOS and BusyBox containers |
-| Linux arm64 | Builds. Not yet run |
+| Linux arm64 | Runs under emulation. Not tried on real hardware |
 | macOS 15+ (Apple silicon) | Builds. Not yet run on a Mac |
-| Windows 10/11 x86-64 | Experimental. `--dump` works under Wine; the interactive screen does not work there and is untested on Windows itself |
+| Windows 10/11 x86-64 | No download yet. Builds from source; `--dump` works under Wine, the interactive screen does not |
 | Intel Macs | Not supported: Blood's standard library does not build for them |
 
 Reports from macOS and Windows are very welcome.
@@ -175,9 +193,6 @@ From a Linux machine, with `zig` and `llvm-dlltool` installed:
 scripts/dist.sh                 # everything, into dist/
 scripts/dist.sh linux-x64       # one target
 ```
-
-On macOS, a downloaded binary is quarantined until you run
-`xattr -d com.apple.quarantine vitals-macos-arm64`.
 
 ## Contributing
 

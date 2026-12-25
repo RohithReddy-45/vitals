@@ -57,6 +57,17 @@ pull request.
 Do not commit binaries or `dist/`. By contributing you agree that your work is released under the
 [MIT license](LICENSE), and that you follow the [code of conduct](CODE_OF_CONDUCT.md).
 
+## Releasing
+
+1. Set the same version in `package.blood` and `src/main.blood`, and update `CHANGELOG.md`.
+2. Write `docs/release-notes/vX.Y.Z.md`.
+3. Run `scripts/package.sh`, which builds `dist/release/` with checksums (needs `zig`).
+4. Publish:
+
+```sh
+gh release create vX.Y.Z dist/release/* --title "vitals X.Y.Z" --notes-file docs/release-notes/vX.Y.Z.md
+```
+
 ## Re-recording the demo
 
 `scripts/demo/run.sh PATH/TO/vitals-linux-x64 OUTPUT_DIR` records the video inside a Docker
