@@ -141,7 +141,7 @@ Mirage, GitHub Dark and Synthwave '84. Press `T` to preview them.
 | Linux x86-64 | Supported. Tested on an Arch-based desktop and in Alpine, Debian, Ubuntu, Fedora, Arch, openSUSE, Rocky, Void, NixOS and BusyBox containers |
 | Linux arm64 | Runs under emulation. Not tried on real hardware |
 | macOS 15+ (Apple silicon) | Builds. Not yet run on a Mac |
-| Windows 10/11 x86-64 | No download yet. Builds from source; `--dump` works under Wine, the interactive screen does not |
+| Windows 10/11 x86-64 | No download yet. Builds from source and `--dump` works (checked in CI on Windows Server 2025). The interactive screen is untested on Windows and fails under Wine |
 | Intel Macs | Not supported: Blood's standard library does not build for them |
 
 Reports from macOS and Windows are very welcome.
