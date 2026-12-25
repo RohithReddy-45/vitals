@@ -1,0 +1,51 @@
+# Builds vitals natively on each system and prints its panels, so a broken reader is visible.
+name: build
+on: [push, pull_request, workflow_dispatch]
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.23
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood test
+      - run: blood build vitals.main -o vitals
+      - name: Print every panel
+        run: |
+          for tab in 1 2 3 4 6 7 8; do ./vitals --dump "$tab" --size 130x34; done
+          ./vitals --dump 5 --size 130x34 "$PWD"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vitals-${{ matrix.os }}
+          path: vitals
+
+  windows:
+    runs-on: windows-2025
+    env:
+      BLOOD_CPU: x86-64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          iwr https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.ps1 -OutFile install.ps1
+          ./install.ps1 -Version 0.0.23
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Add-Content $env:GITHUB_PATH
+      - run: blood build vitals.main -o vitals.exe
+      - name: Print every panel
+        shell: pwsh
+        run: |
+          foreach ($tab in 1,2,3,4,6,7,8) { ./vitals.exe --dump $tab --size 130x34 }
+          ./vitals.exe --dump 5 --size 130x34 $PWD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vitals-windows
+          path: vitals.exe

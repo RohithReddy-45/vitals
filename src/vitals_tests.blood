@@ -1,0 +1,587 @@
+namespace vitals
+
+priv fn busy_app() -> App {
+    let a = App {}
+    a.home = "/home/me"
+    for round in 0..3u64 {
+        let s = Sample { at_ns: 1 + round }
+        s.host = "box"
+        s.kernel = "7.0"
+        s.cpu_model = "Some CPU with a rather long marketing name @ 3.00GHz"
+        s.load = "1.00  2.00  3.00"
+        s.uptime = 90_000
+        s.battery = "Discharging at 7.5 W"
+        s.battery_permille = 150
+        s.gpu = "card0: 3% busy"
+        for i in 0..33u64 {
+            s.cpus.push(CpuTimes { total: 100, idle: 10 })
+            s.usage.push(i * 31 % 1001)
+            if i > 0 { s.mhz.push(2000 + i) }
+        }
+        s.mem = Mem { total: 64_000_000_000, free: 1_000_000, available: 20_000_000_000, cached: 9_000_000_000, swap_total: 8_000_000_000, swap_free: 1_000_000_000 }
+        for i in 0..6u64 {
+            s.nets.push(NetIf { name: "interface-with-long-name${i}", rx: std.u32.MAX.to_u64(), tx: 5, rx_rate: 900_000_000, tx_rate: i, up: i % 2 == 0 })
+            s.disks.push(DiskIo { name: "nvme${i}n1", read: 1, written: 2, busy_ms: 3, read_rate: 500_000_000, write_rate: 1, busy: 1000 })
+            s.volumes.push(Volume { device: "/dev/sda${i}", kind: "ext4", mount: "/a/very/long/mount/point/number/${i}", total: 1_000_000_000_000, used: 999_000_000_000, avail: 0 })
+            s.sensors.push(Sensor { chip: "chip", label: "label ${i}", fan: i == 0, value: if i == 0 { 9000 } else { 105 } })
+            s.ports.push(Port { proto: "tcp6", port: 65535, address: "all interfaces", inode: i, owner: "a-very-long-process-name-here (1234567)" })
+        }
+        for i in 0..80u64 {
+            s.procs.push(Proc { pid: 4_000_000 + i, name: "proc-ünï-${i}", cmd: "/usr/bin/thing --flag=${i} and a long tail of arguments", user: "somebody", state: "R", ticks: i, cpu: i * 250, rss: i * 100_000_000, threads: 9999 })
+        }
+        a.absorb(move s)
+    }
+    let t = Tree { root: "/home/me" }
+    t.nodes.push(Node { name: "/home/me", dir: true, first: 1, count: 40, size: 40_000, files: 40 })
+    for i in 1..41u64 {
+        t.nodes.push(Node { name: "a-long-file-name-that-goes-on-and-on-${i}.mp4", size: 1000, files: 1 })
+    }
+    for i in 1..41u64 {
+        t.largest.push(i)
+        t.cleanup.push(i)
+    }
+    t.kinds.push(Kind { name: "Video", size: 40_000, files: 40 })
+    a.adopt_tree(move t)
+    a
+}
+
+priv fn frame(mut a: App, cols: u64, rows: u64) -> str {
+    let u = terminal.Screen.new(terminal.look_from_caps(terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false), ui.tokens.Theme.Dark), cols.to_u16(), rows.to_u16())
+    paint(mut u.grid, mut a, cols, rows)
+    let out = ""
+    for row in 0..rows {
+        for col in 0..cols { out.push(terminal.cell_text(u.grid, col, row)) }
+        out.push("\n")
+    }
+    out
+}
+
+test "every panel paints at any size, with data and without" {
+    let full = busy_app()
+    let empty = App {}
+    for cols in [1u64, 59, 60, 61, 72, 80, 99, 100, 109, 110, 120, 160, 240] {
+        for rows in [1u64, 15, 16, 17, 20, 24, 30, 45, 80] {
+            for tab in 0..TAB_COUNT {
+                full.tab = tab
+                empty.tab = tab
+                for view in 0..4u64 {
+                    if tab != TAB_SPACE && view > 0 { continue }
+                    full.space_view = view
+                    full.refresh_space()
+                    assert frame(mut full, cols, rows).len() > 0
+                }
+                assert frame(mut empty, cols, rows).len() > 0
+            }
+        }
+    }
+}
+
+test "dialogs and help paint over a small screen" {
+    let a = busy_app()
+    a.help = true
+    assert frame(mut a, 60, 16).contains("keys")
+    a.help = false
+    a.confirm = .Trash { node: 1, path: "/home/me/x", size: 10 }
+    assert frame(mut a, 60, 16).contains("move to trash")
+    a.confirm = .Signal { pid: 7, name: "thing", signal: 9 }
+    assert frame(mut a, 80, 24).contains("SIGKILL")
+}
+
+test "number keys, tab and theme keys" {
+    let a = busy_app()
+    let _ = on_key(mut a, '7', 0)
+    assert a.tab == TAB_PROC
+    let _ = on_key(mut a, terminal.KEY_TAB, 0)
+    assert a.tab == TAB_SENSORS
+    let _ = on_key(mut a, terminal.KEY_TAB, terminal.MOD_SHIFT)
+    assert a.tab == TAB_PROC
+    let _ = on_key(mut a, 't', 0)
+    assert a.theme == 1
+    assert on_key(mut a, 'q', 0) is .Quit
+}
+
+test "opening Space without a tree asks for a scan of home" {
+    let a = App {}
+    a.home = "/home/me"
+    let cmd = on_key(mut a, '5', 0)
+    assert cmd is .Scan { .. }
+}
+
+test "a signal needs a confirming y, and any other key cancels" {
+    let a = busy_app()
+    let _ = on_key(mut a, '7', 0)
+    let _ = on_key(mut a, 'x', 0)
+    assert a.confirm is .Signal { .. }
+    assert on_key(mut a, 'n', 0) is .None
+    assert a.confirm is .None
+    let _ = on_key(mut a, 'K', 0)
+    let cmd = on_key(mut a, 'y', 0)
+    let signal = match cmd {
+        .Signal { pid: _, signal } => signal,
+        _ => 0,
+    }
+    assert signal == 9
+}
+
+test "typing in the filter narrows the list and keys stop being commands" {
+    let a = busy_app()
+    let _ = on_key(mut a, '7', 0)
+    let _ = on_key(mut a, '/', 0)
+    for c in "flag=7".chars() { let _ = on_key(mut a, c.to_u64().to_u32(), 0) }
+    // flag=7 and flag=70..79
+    assert a.order.len() == 11
+    assert on_key(mut a, 'q', 0) is .None
+    assert a.order.len() == 0
+    let _ = on_key(mut a, terminal.KEY_ESCAPE, 0)
+    assert a.order.len() == 80 && !a.typing
+}
+
+test "the highlighted process stays selected when the sort changes rows" {
+    let a = busy_app()
+    let _ = on_key(mut a, '7', 0)
+    let _ = on_key(mut a, terminal.KEY_DOWN, 0)
+    let pid = a.picked
+    assert pid != 0
+    a.data.procs[a.order[1]].cpu = 0
+    a.reorder()
+    assert a.data.procs[a.order[a.procs.selected]].pid == pid
+}
+
+test "only items inside home can be trashed" {
+    let a = busy_app()
+    let _ = on_key(mut a, '5', 0)
+    a.home = "/somewhere/else"
+    let _ = on_key(mut a, 'd', 0)
+    assert a.confirm is .None
+    a.home = "/home/me"
+    let _ = on_key(mut a, 'd', 0)
+    assert a.confirm is .Trash { .. }
+}
+
+test "clicking a tab label opens it" {
+    let a = busy_app()
+    let _ = frame(mut a, 140, 40)
+    let spot = a.tabs[TAB_NET]
+    let _ = on_mouse(mut a, terminal.MOUSE_PRESS, spot.x + 1, spot.y)
+    assert a.tab == TAB_NET
+}
+
+test "parse cpu rows and usage between readings" {
+    let before = parse_stat("cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 100 0 100 800 0 0 0 0 0 0\nintr 5\n")
+    let after = parse_stat("cpu  200 0 200 1400 200 0 0 0 0 0\ncpu0 200 0 200 1400 200 0 0 0 0 0\n")
+    assert before.len() == 2
+    let used = cpu_usage(before, after)
+    assert used[0] == 200 && used[1] == 200
+}
+
+test "parse memory, network and disk counters" {
+    let m = parse_meminfo("MemTotal:  1000 kB\nMemAvailable:  250 kB\nSwapTotal: 10 kB\n")
+    assert m.total == 1_024_000 && m.available == 256_000 && m.swap_total == 10_240
+    let n = parse_net("Inter-|\n face |bytes\n    lo: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n wlan0: 500 2 0 0 0 0 0 0 700 4 0 0 0 0 0 0\n")
+    assert n.len() == 1 && n[0].name == "wlan0" && n[0].rx == 500 && n[0].tx == 700
+    let d = parse_diskstats("8 0 sda 1 0 10 0 1 0 20 0 0 30 0\n8 1 sda1 1 0 10 0 1 0 20 0 0 30 0\n259 0 nvme0n1 1 0 2 0 1 0 4 0 0 5 0\n")
+    assert d.len() == 2 && d[0].read == 5120 && d[0].written == 10240 && d[1].name == "nvme0n1"
+}
+
+test "a process name may hold spaces and parentheses" {
+    let line = "42 (we (ird) name) R 1 0 0 0 0 0 0 0 0 0 7 3 0 0 0 0 5 0 0 0 9 0 0"
+    let p = match parse_pid_stat(line) {
+        .Some(found) => found.clone(),
+        .None => Proc { pid: 0, name: "" },
+    }
+    assert p.pid == 42 && p.name == "we (ird) name" && p.state == "R"
+    assert p.ticks == 10 && p.threads == 5 && p.rss == 9 * 4096
+    assert parse_pid_stat("garbage") is .None
+}
+
+test "df lists each device once and drops memory filesystems" {
+    let text = "Filesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/sda2 btrfs 100 60 40 60% /home\n/dev/sda2 btrfs 100 60 40 60% /\ntmpfs tmpfs 10 0 10 0% /tmp\n/dev/sdb1 ext4 50 5 45 10% /media/My Disk\n"
+    let v = parse_df(text)
+    assert v.len() == 2
+    assert v[0].mount == "/" && v[0].total == 102_400
+    assert v[1].mount == "/media/My Disk"
+}
+
+test "listening sockets keep only the listen state" {
+    let text = "  sl  local_address rem_address st tx rx tr tm retr uid timeout inode\n 0: 00000000:1F90 00000000:0000 0A 0:0 0:0 0 1000 0 111\n 1: 0100007F:0050 0100007F:1234 01 0:0 0:0 0 1000 0 222\n"
+    let p = parse_ports(text, "tcp")
+    assert p.len() == 1 && p[0].port == 8080 && p[0].inode == 111 && p[0].address == "all interfaces"
+}
+
+test "mount boundaries: another device is skipped, a subvolume of the same one is not" {
+    let m = parse_mounts("/dev/sda2 / btrfs rw 0 0\n/dev/sda2 /home btrfs rw 0 0\nproc /proc proc rw 0 0\n/dev/sdb1 /media/My\\040Disk ext4 rw 0 0\n")
+    let home = source_of(m, "/")
+    assert home == "/dev/sda2"
+    assert !crosses(m, "/home", home)
+    assert crosses(m, "/proc", home)
+    assert crosses(m, "/media/My Disk", home)
+    assert !crosses(m, "/usr", home)
+    assert source_of(m, "/media/My Disk/x") == "/dev/sdb1"
+}
+
+test "scan totals allocated space, counts hard links once and ignores link targets" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("vitals")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("${root}/big/inner")?
+        std.sys.Fs.make_dir_all("${root}/app/node_modules")?
+        let block: Vec<u8> = Vec.filled(2_000_000, 1u8)
+        std.sys.Fs.write("${root}/big/inner/movie.mp4", block)?
+        std.sys.Fs.write("${root}/app/node_modules/dep.js", block)?
+        std.sys.Fs.write("${root}/small.txt", [1, 2, 3])?
+        let ln = std.sys.command("ln")
+        std.sys.arg(mut ln, "${root}/big/inner/movie.mp4")
+        std.sys.arg(mut ln, "${root}/big/again.mp4")
+        let _ = std.sys.Process.run(ln)?
+        let sym = std.sys.command("ln")
+        std.sys.arg(mut sym, "-s")
+        std.sys.arg(mut sym, "${root}/big")
+        std.sys.arg(mut sym, "${root}/shortcut")
+        let _ = std.sys.Process.run(sym)?
+
+        let du = std.sys.command("du")
+        std.sys.arg(mut du, "-sk")
+        std.sys.arg(mut du, root.clone())
+        let said = std.sys.Process.run(du)?
+        let kib = num(std.text.from_utf8_lossy(said.stdout).split("\t")[0])
+
+        let prog = Progress.new()
+        let t = scan(root.clone(), prog)
+        // `du -k` rounds up to whole KiB, on GNU and BSD alike.
+        let expected = t.nodes[0].size
+        assert (expected + 1023) / 1024 == kib
+        assert t.errors == 0
+
+        let top = children(t, 0)
+        assert t.nodes[top[0]].size >= t.nodes[top[1]].size
+        assert t.cleanup.len() == 1
+        assert t.nodes[t.cleanup[0]].name == "node_modules"
+        assert t.kinds[0].files == 2 && t.kinds[0].size < 2_100_000
+
+        let gone = t.cleanup[0]
+        let size = t.nodes[gone].size
+        forget(mut t, gone)
+        assert t.nodes[0].size == expected - size
+        assert t.cleanup.len() == 0
+        for i in t.largest { assert !t.nodes[i].gone }
+    }
+}
+
+test "treemap tiles stay inside the area and do not overlap" {
+    let sizes: Vec<u64> = [500, 300, 100, 50, 25, 10, 8, 4, 2, 1]
+    let nodes: Vec<u64> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    let tiles: Vec<Tile> = []
+    let area = box_at(3, 2, 70, 20)
+    treemap(sizes, nodes, 0, 10, area, mut tiles)
+    assert tiles.len() > 0 && tiles[0].node == 1
+    let cells = 0u64
+    for t in tiles {
+        cells += t.area.w * t.area.h
+        assert t.area.x >= 3 && t.area.y >= 2 && t.area.x + t.area.w <= 73 && t.area.y + t.area.h <= 22
+    }
+    assert cells <= 1400
+}
+
+test "formatting" {
+    assert human(512) == "512 B"
+    assert human(1536) == "1.5 KiB"
+    assert human(300 * 1024 * 1024) == "300 MiB"
+    assert percent(125) == "12.5%"
+    assert count(1_002_003) == "1,002,003"
+    assert duration(90_061) == "1d 1h 1m"
+    assert ratio(5, 0) == 0
+}
+
+test "options" {
+    let o = parse_options(["--dump", "5", "--size", "100x30", "/tmp"])
+    assert o.dump && o.tab == TAB_SPACE && o.cols == 100 && o.rows == 30 && o.path == "/tmp"
+    assert parse_options(["--nope"]).bad.len() > 0
+    assert parse_options(["--version"]).version && parse_options(["-V"]).version
+}
+
+test "folding small files keeps totals exact and the row cannot be trashed" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("vitals")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        for i in 0..5u64 { std.sys.Fs.write("${root}/f${i}", [1, 2, 3])? }
+        let prog = Progress.new()
+        let full = scan(root.clone(), prog)
+        let t = scan_folding(root.clone(), prog, 1)
+        assert t.nodes.len() == 2 && t.nodes[1].folded && t.nodes[1].files == 5
+        assert t.nodes[0].size == full.nodes[0].size && t.nodes[0].files == 5
+        assert t.largest.len() == 0
+
+        let a = App {}
+        a.home = std.path.parent(root)?.clone()
+        a.tab = TAB_SPACE
+        a.adopt_tree(move t)
+        let _ = on_key(mut a, 'd', 0)
+        assert a.confirm is .None
+    }
+}
+
+test "see-through and plain modes paint, and keys toggle them" {
+    let a = busy_app()
+    let _ = on_key(mut a, 'b', 0)
+    let _ = on_key(mut a, 'i', 0)
+    assert a.glass && a.plain
+    assert frame(mut a, 140, 40).contains("CPU")
+    let _ = on_key(mut a, 'b', 0)
+    let _ = on_key(mut a, 'i', 0)
+    assert !a.glass && !a.plain
+}
+
+test "big digits are as wide as they claim" {
+    assert digits(0) == 1 && digits(9) == 1 && digits(10) == 2 && digits(100) == 3
+    assert big_width(7) == 3 && big_width(84) == 7 && big_width(100) == 11
+}
+
+test "preferences survive a round trip and junk is ignored" {
+    let p = parse_prefs("theme=nord\nicons=off\nsee-through=on\nnonsense\ncolour=blue\n")
+    assert theme_name(p.theme) == "nord" && p.plain && p.glass
+    let again = parse_prefs(render_prefs(p))
+    assert again.theme == p.theme && again.plain && again.glass
+    assert parse_prefs("theme=no-such-theme").theme == 0
+}
+
+test "every theme is named once and can be asked for with dashes" {
+    let names = theme_names()
+    assert names.len() == THEME_COUNT
+    for i in 0..names.len() {
+        assert theme_index(names[i]) == .Some(i)
+    }
+    assert theme_index("Rose-Pine-Dawn") is .Some(_)
+    assert parse_options(["--theme", "gruvbox-light"]).theme == "gruvbox-light"
+    assert parse_options(["--theme", "beige"]).bad.len() > 0
+}
+
+test "the theme list previews, keeps on enter and restores on escape" {
+    let a = busy_app()
+    let _ = on_key(mut a, 'T', 0)
+    let _ = on_key(mut a, terminal.KEY_DOWN, 0)
+    assert a.picking && a.theme == 1
+    assert frame(mut a, 120, 32).contains("themes")
+    let _ = on_key(mut a, terminal.KEY_ESCAPE, 0)
+    assert !a.picking && a.theme == 0
+    let _ = on_key(mut a, 'T', 0)
+    let _ = on_key(mut a, terminal.KEY_UP, 0)
+    let _ = on_key(mut a, terminal.KEY_ENTER, 0)
+    assert !a.picking && a.theme == THEME_COUNT - 1
+}
+
+test "every theme paints every panel" {
+    let a = busy_app()
+    for theme in 0..THEME_COUNT {
+        a.theme = theme
+        for tab in 0..TAB_COUNT {
+            a.tab = tab
+            assert frame(mut a, 100, 30).len() > 0
+        }
+    }
+}
+
+test "the freedesktop trash keeps the file and records where it was" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("vitals")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.write_text("${root}/my file", "one")?
+        assert xdg_trash("${root}/my file", "${root}/share")
+        assert !std.sys.Fs.exists("${root}/my file")?
+        assert std.sys.Fs.read_text("${root}/share/Trash/files/my file")? == "one"
+        let info = std.sys.Fs.read_text("${root}/share/Trash/info/my file.trashinfo")?
+        assert info.contains("my%20file") && info.starts_with("[Trash Info]")
+        // A second file of the same name must not overwrite the first.
+        std.sys.write_text("${root}/my file", "two")?
+        assert xdg_trash("${root}/my file", "${root}/share")
+        assert std.sys.Fs.read_text("${root}/share/Trash/files/my file")? == "one"
+        assert std.sys.Fs.read_text("${root}/share/Trash/files/my file.2")? == "two"
+    }
+}
+
+test "macOS process list and CPU times" {
+    assert parse_cpu_time("1:02.50") == 6250
+    assert parse_cpu_time("2:00:01.00") == 720_100
+    assert parse_cpu_time("1-00:00:00.00") == 8_640_000
+    let p = parse_ps("  501     1 me   S    2048   0:01.00 /Applications/My App.app/Contents/MacOS/My App --flag\n")
+    assert p.len() == 1 && p[0].pid == 501 && p[0].rss == 2_097_152 && p[0].ticks == 100
+    assert p[0].name == "My App" && p[0].state == "S"
+    assert parse_cpu_share(" 50.0\n 30.5\n  0.0\n", 4) == 201
+}
+
+test "macOS memory, swap, network, disks, battery and ports" {
+    let text = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 100.\nPages inactive: 50.\nPages speculative: 10.\nPages purgeable: 0.\nPages wired down: 20.\nFile-backed pages: 30.\n"
+    let m = parse_vm_stat(text, 100_000_000)
+    assert m.free == 1_638_400 && m.available == 2_621_440 && m.cached == 491_520
+    parse_swap("total = 2048.00M  used = 1000.25M  free = 1047.75M  (encrypted)", mut m)
+    assert m.swap_total == 2048 * 1_048_576 && m.swap_free == 1047 * 1_048_576
+    let n = parse_netstat_bytes("Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll\nlo0 16384 <Link#1> 5 0 500 5 0 500 0\nen0 1500 <Link#4> aa:bb:cc:dd:ee:ff 10 0 1000 20 0 2000 0\nutun0 1380 <Link#9> 1 0 7 1 0 9 0\n")
+    assert n.len() == 2 && n[0].name == "en0" && n[0].rx == 1000 && n[0].tx == 2000 && n[1].rx == 7
+    let v = parse_df_macos("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s1s1 1000 100 400 20% /\n/dev/disk3s5 1000 500 400 56% /System/Volumes/Data\ndevfs 1 1 0 100% /dev\n/dev/disk4s1 50 5 45 10% /Volumes/My Drive\n")
+    assert v.len() == 2 && v[0].used == 600 * 1024 && v[1].mount == "/Volumes/My Drive"
+    let s = Sample {}
+    parse_pmset("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t85%; discharging; 3:00 remaining present: true\n", mut s)
+    assert s.battery_permille == 850 && s.battery == "discharging"
+    let ports = parse_lsof("COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nnode 77 me 20u IPv4 0x1 0t0 TCP 127.0.0.1:3000 (LISTEN)\n")
+    assert ports.len() == 1 && ports[0].port == 3000 && ports[0].address == "localhost"
+}
+
+test "Windows netstat, processor times and adapter table" {
+    let procs: Vec<Proc> = [Proc { pid: 924, name: "svc.exe" }]
+    let ports = parse_netstat_windows("  Proto  Local Address  Foreign Address  State  PID\r\n  TCP    0.0.0.0:135    0.0.0.0:0    LISTENING    924\r\n  TCP    10.0.0.2:5000  1.2.3.4:443  ESTABLISHED  924\r\n  UDP    127.0.0.1:53   *:*    12\r\n", procs)
+    assert ports.len() == 2 && ports[0].owner == "svc.exe (924)" && ports[0].address == "all interfaces"
+    assert ports[1].proto == "udp" && ports[1].address == "localhost"
+
+    let times: Vec<u8> = Vec.filled(96, 0u8)
+    // Core 0: idle 10, kernel 30 (idle included), user 20. Core 1: all idle.
+    times[0] = 10
+    times[8] = 30
+    times[16] = 20
+    times[48] = 5
+    times[56] = 5
+    let cpus = parse_processor_times(times.view_of(), 2)
+    assert cpus.len() == 3 && cpus[1].total == 50 && cpus[1].idle == 10
+    assert cpus[0].total == 55 && cpus[0].idle == 15
+
+    let table: Vec<u8> = Vec.filled(4 + 860 * 2, 0u8)
+    table[0] = 2
+    // Row 0 is loopback and is skipped; row 1 is Ethernet.
+    table[4 + 516] = 24
+    table[4 + 552] = 1
+    table[864 + 516] = 6
+    table[864 + 544] = 5
+    table[864 + 552] = 100
+    table[864 + 576] = 200
+    table[864 + 600] = 3
+    table[864 + 604] = 'e'
+    table[864 + 605] = 't'
+    table[864 + 606] = 'h'
+    let nets = parse_if_table(table.view_of())
+    assert nets.len() == 1 && nets[0].name == "eth" && nets[0].rx == 100 && nets[0].tx == 200 && nets[0].up
+}
+
+test "mount lines from the mount command" {
+    let m = parse_mount_command("/dev/disk3s1s1 on / (apfs, sealed, local)\nmap auto_home on /System/Volumes/Data/home (autofs)\n")
+    assert m.len() == 2 && m[0].dir == "/" && m[0].source == "/dev/disk3s1s1"
+}
+
+test "refresh starts calm, steps with +/- and is remembered" {
+    let a = busy_app()
+    assert a.interval_ms == 2000
+    let _ = on_key(mut a, '-', 0)
+    assert a.interval_ms == 3000
+    for _i in 0..9u64 { let _ = on_key(mut a, '+', 0) }
+    assert a.interval_ms == 500
+    for _i in 0..9u64 { let _ = on_key(mut a, '-', 0) }
+    assert a.interval_ms == 10000
+    assert parse_prefs(render_prefs(a.prefs())).refresh == 10000
+    assert parse_prefs("refresh=1").refresh == 2000
+    assert seconds(500) == "0.5s" && seconds(2000) == "2s"
+}
+
+test "one busy instant is averaged and idle rows keep their order" {
+    let a = App {}
+    for round in 0..3u64 {
+        let s = Sample { at_ns: 1 + round }
+        s.procs.push(Proc { pid: 10, name: "a", cpu: if round == 2 { 800 } else { 0 }, rss: 1000 + round })
+        s.procs.push(Proc { pid: 11, name: "b", rss: 2000 - round })
+        a.absorb(move s)
+    }
+    assert a.data.procs[0].cpu == 400
+    assert a.data.procs[0].rank == 400 && a.data.procs[a.order[0]].pid == 10
+    // A wobble inside the slack changes the figure but not the place.
+    let s = Sample { at_ns: 9 }
+    s.procs.push(Proc { pid: 10, name: "a", cpu: 412, rss: 1000 })
+    s.procs.push(Proc { pid: 11, name: "b", cpu: 18, rss: 2000 })
+    a.absorb(move s)
+    assert a.data.procs[0].cpu == 406 && a.data.procs[0].rank == 400 && a.data.procs[1].rank == 0
+}
+
+test "a ring is mirror symmetric about its middle column, where numbers are centred" {
+    let u = terminal.Screen.new(terminal.look_from_caps(terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false), ui.tokens.Theme.Dark), 30, 8)
+    for aspect in [200u64, 233, 260] {
+        let theme = theme_at(0)
+        theme.aspect = aspect
+        for h in 5..8u64 {
+            let wide = ring_width(h, aspect)
+            assert wide % 2 == 1
+            terminal.clear(mut u.grid)
+            ring(mut u.grid, theme, 0, 0, h, 0, 1000, 0xffffff, 0xffffff)
+            for row in 0..h {
+                for col in 0..wide / 2 {
+                    let left = terminal.cell_text(u.grid, col, row)
+                    let right = terminal.cell_text(u.grid, wide - 1 - col, row)
+                    assert (left == " ") == (right == " ")
+                }
+            }
+        }
+    }
+}
+
+test "rings follow the cell shape the terminal reports" {
+    assert cell_aspect(150, 34, 1350, 714) == 233
+    assert cell_aspect(80, 24, 0, 0) == 200
+    assert ring_width(6, 200) == 13 && ring_width(6, 233) == 15 && ring_width(6, 260) == 17
+    assert ring_that_fits(7, 14, 200) == 6
+}
+
+test "clicking a column title sorts by it, and again reverses" {
+    let a = busy_app()
+    a.tab = TAB_PROC
+    let _ = frame(mut a, 140, 40)
+    let mem = a.headers[2]
+    assert mem.1 == 1
+    let _ = on_mouse(mut a, terminal.MOUSE_PRESS, mem.0.x + 1, mem.0.y)
+    assert a.sort == 1 && !a.reverse
+    assert a.data.procs[a.order[0]].rss >= a.data.procs[a.order[1]].rss
+    let _ = frame(mut a, 140, 40)
+    let _ = on_mouse(mut a, terminal.MOUSE_PRESS, mem.0.x + 1, mem.0.y)
+    assert a.reverse && a.data.procs[a.order[0]].rss <= a.data.procs[a.order[1]].rss
+}
+
+test "the dashboard's cards and titles sort its process list" {
+    let a = busy_app()
+    let _ = frame(mut a, 150, 40)
+    // The memory card is the second quarter of the top row.
+    let _ = on_mouse(mut a, terminal.MOUSE_PRESS, 50, 4)
+    assert a.sort == 1 && !a.reverse
+    let _ = frame(mut a, 150, 40)
+    let _ = on_mouse(mut a, terminal.MOUSE_PRESS, 50, 4)
+    assert a.sort == 1 && !a.reverse
+    assert frame(mut a, 150, 40).contains("by memory")
+    let _ = on_mouse(mut a, terminal.MOUSE_PRESS, 3, 4)
+    assert a.sort == 0
+}
+
+test "a known process is not re-read, a reused pid is" {
+    provide { std.sys.Host, std.os.Libc } {
+        let users: Map<u64, str> = Map.new()
+        let first = read_procs(users, [])
+        assert first.len() > 0
+        let stale: Vec<Proc> = []
+        for p in first {
+            let copy = p.clone()
+            copy.cmd = "remembered"
+            stale.push(move copy)
+        }
+        let again = read_procs(users, stale)
+        let reused = 0u64
+        for p in again {
+            if p.cmd == "remembered" { reused += 1 }
+        }
+        assert reused > 0
+        for i in 0..stale.len() { stale[i].started += 1 }
+        for p in read_procs(users, stale) { assert p.cmd != "remembered" }
+    }
+}
+
+test "port owners are carried over until a new socket appears" {
+    let known: Vec<Port> = [Port { proto: "tcp", port: 1, address: "localhost", inode: 7, owner: "svc (1)" }]
+    let same: Vec<Port> = [Port { proto: "tcp", port: 1, address: "localhost", inode: 7 }]
+    assert !inherit_owners(mut same, known)
+    assert same[0].owner == "svc (1)"
+    same.push(Port { proto: "tcp", port: 2, address: "localhost", inode: 8 })
+    assert inherit_owners(mut same, known)
+}

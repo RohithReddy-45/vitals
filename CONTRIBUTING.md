@@ -1,0 +1,64 @@
+# Contributing to vitals
+
+Thanks for helping. The most useful contributions right now are testing on macOS and Windows, and
+reports from hardware and distributions we have not seen.
+
+## Set up
+
+You need [Blood](https://github.com/anomalyco/blood) 0.0.23 and Clang 16 or newer.
+
+```sh
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+sh install.sh --version 0.0.23
+export PATH="$HOME/.blood/bin:$PATH"
+```
+
+Blood is pre-alpha and changes without backward compatibility, so use the version above.
+`blood guide` documents the language offline.
+
+## Work on it
+
+```sh
+blood check                              # types and ownership
+blood test                               # tests
+blood lint                               # advice and warnings
+blood build vitals.main -o vitals        # binary
+./vitals --dump 1 --size 150x40          # one panel as text, no terminal needed
+```
+
+See [docs/architecture.md](docs/architecture.md) for where things live.
+
+## Ground rules
+
+- **Keep parsers and painting pure.** Parsers take text, `paint` takes state, `on_key` and
+  `on_mouse` return commands. That is what makes them testable.
+- **Add a test with each change.** Feed parsers a real sample of the output they read.
+- **Mind narrow windows.** Unsigned arithmetic traps on underflow. The size-sweep test paints every
+  panel at many sizes; keep new panels inside it.
+- **Keep the refresh cheap.** Read per-process files once, and throttle anything slow.
+- **Free data on the thread that made it.** With Blood 0.0.23, a large value freed on another thread
+  leaks. Scan results are sent back to the scanner to be dropped.
+- **Nothing destructive without a confirmation,** and nothing that deletes permanently.
+- **Say what you tested.** If you could not run something on a platform, write that in the pull
+  request.
+
+## Adding a theme
+
+In `src/theme.blood`, add the name to `theme_names()` and its palette to `theme_at()` in the same
+position, then raise `THEME_COUNT`. Use the theme's published colours and link the source in your
+pull request.
+
+## Pull requests
+
+1. Fork and branch from `main`.
+2. Make sure `blood check` and `blood test` pass.
+3. Describe what changed and why, with a screenshot or `--dump` output for visual changes.
+
+Do not commit binaries or `dist/`. By contributing you agree that your work is released under the
+[MIT license](LICENSE), and that you follow the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Re-recording the demo
+
+`scripts/demo/run.sh PATH/TO/vitals-linux-x64 OUTPUT_DIR` records the video inside a Docker
+container with invented files, so nothing from your machine appears in it. It is best run on a
+disposable machine. Copy the results into `docs/media/`.

@@ -1,0 +1,18 @@
+Package {
+    name: "vitals"
+    version: "0.1.0"
+    entry: "vitals.main"
+    ffi: Ffi {
+        symbols: [
+            "NtQuerySystemInformation", "GlobalMemoryStatusEx", "GetTickCount64", "CreateToolhelp32Snapshot",
+            "Process32FirstW", "Process32NextW", "OpenProcess", "GetProcessTimes", "K32GetProcessMemoryInfo",
+            "CloseHandle", "GetLogicalDrives", "GetDriveTypeW", "GetDiskFreeSpaceExW", "GetIfTable",
+            "GetSystemPowerStatus",
+        ]
+        windows: Link { libs: ["ntdll", "iphlpapi"] }
+    }
+    deps: [
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

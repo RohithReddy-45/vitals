@@ -1,0 +1,73 @@
+namespace vitals
+
+/// `1536` -> `"1.5 KiB"`.
+pub fn human(bytes: u64) -> str {
+    if bytes < 1024 { return "${bytes} B" }
+    let unit = 0u64
+    let whole = bytes
+    let rest = 0u64
+    while whole >= 1024 && unit < 5 {
+        rest = whole % 1024
+        whole = whole / 1024
+        unit += 1
+    }
+    let name = match unit { 1 => "KiB", 2 => "MiB", 3 => "GiB", 4 => "TiB", _ => "PiB" }
+    let tenth = rest * 10 / 1024
+    if whole >= 100 { "${whole} ${name}" } else { "${whole}.${tenth} ${name}" }
+}
+
+pub fn rate(bytes_per_sec: u64) -> str {
+    let h = human(bytes_per_sec)
+    "${h}/s"
+}
+
+/// Permille as a percentage with one decimal: `125` -> `"12.5%"`.
+pub fn percent(permille: u64) -> str {
+    "${permille / 10}.${permille % 10}%"
+}
+
+/// `part / whole` in permille, 0 when `whole` is 0.
+pub fn ratio(part: u64, whole: u64) -> u64 {
+    if whole == 0 { return 0 }
+    if part >= whole { return 1000 }
+    if part > 1_000_000_000_000_000 { part / (whole / 1000) } else { part * 1000 / whole }
+}
+
+pub fn duration(secs: u64) -> str {
+    let d = secs / 86400
+    let h = secs % 86400 / 3600
+    let m = secs % 3600 / 60
+    if d > 0 { "${d}d ${h}h ${m}m" } else if h > 0 { "${h}h ${m}m" } else { "${m}m ${secs % 60}s" }
+}
+
+/// Milliseconds as `2s` or `0.5s`.
+pub fn seconds(ms: u64) -> str {
+    let tenths = ms % 1000 / 100
+    if tenths == 0 { "${ms / 1000}s" } else { "${ms / 1000}.${tenths}s" }
+}
+
+/// Thousands separators: `1234567` -> `"1,234,567"`.
+pub fn count(n: u64) -> str {
+    if n < 1000 { return "${n}" }
+    let head = count(n / 1000)
+    let tail = n % 1000
+    let pad = if tail < 10 { "00" } else if tail < 100 { "0" } else { "" }
+    "${head},${pad}${tail}"
+}
+
+/// Columns `s` occupies, counting one per scalar.
+pub fn width(s: str) -> u64 {
+    let n = 0u64
+    for _c in s.chars() { n += 1 }
+    n
+}
+
+/// ASCII-lowercase copy, for case-insensitive matching.
+pub fn lower(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let v = c.to_u64().to_u32()
+        out.push(std.text.from_scalar(if v >= 'A' && v <= 'Z' { v + 32 } else { v }))
+    }
+    out
+}

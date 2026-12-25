@@ -1,0 +1,306 @@
+/// Turns keys and mouse events into state changes and commands for the loop.
+namespace vitals
+
+priv fn show_tab(mut a: App, tab: u64) {
+    a.tab = tab % TAB_COUNT
+    a.typing = false
+    a.status = ""
+}
+
+/// Opening Space for the first time starts a scan of the home directory.
+priv fn entered(a: App) -> Command {
+    if a.tab == TAB_SPACE && !a.has_tree && !a.scanning {
+        return .Scan(a.home.clone())
+    }
+    .None
+}
+
+priv fn move_selection(mut a: App, down: bool, by: u64) {
+    if a.tab == TAB_PROC {
+        let last = if a.order.len() > 0 { a.order.len() - 1 } else { 0 }
+        a.procs.selected = if down { std.num.min(a.procs.selected + by, last) } else { a.procs.selected - std.num.min(by, a.procs.selected) }
+        a.picked = if a.procs.selected < a.order.len() { a.data.procs[a.order[a.procs.selected]].pid } else { 0 }
+    } else if a.tab == TAB_SPACE {
+        let last = if a.rows.len() > 0 { a.rows.len() - 1 } else { 0 }
+        a.space.selected = if down { std.num.min(a.space.selected + by, last) } else { a.space.selected - std.num.min(by, a.space.selected) }
+    }
+}
+
+priv fn open_folder(mut a: App) {
+    if a.tab != TAB_SPACE || !a.has_tree || a.space.selected >= a.rows.len() { return }
+    let n = a.rows[a.space.selected]
+    if a.space_view == SPACE_TREE {
+        if !a.tree.nodes[n].dir || a.tree.nodes[n].count == 0 { return }
+        a.at = n
+        a.space = Scroll {}
+        a.refresh_space()
+        return
+    }
+    // From a flat list, jump to the containing folder with the item highlighted.
+    a.at = a.tree.nodes[n].parent
+    a.space_view = SPACE_TREE
+    a.space = Scroll {}
+    a.refresh_space()
+    for i in 0..a.rows.len() {
+        if a.rows[i] == n { a.space.selected = i }
+    }
+}
+
+priv fn go_up(mut a: App) {
+    if a.tab != TAB_SPACE || !a.has_tree || a.space_view != SPACE_TREE || a.at == 0 { return }
+    let from = a.at
+    a.at = a.tree.nodes[from].parent
+    a.space = Scroll {}
+    a.refresh_space()
+    for i in 0..a.rows.len() {
+        if a.rows[i] == from { a.space.selected = i }
+    }
+}
+
+priv fn show_view(mut a: App, view: u64) {
+    a.space_view = view % 4
+    a.space = Scroll {}
+    a.refresh_space()
+}
+
+priv fn ask_signal(mut a: App, signal: i32) {
+    if a.tab != TAB_PROC || a.procs.selected >= a.order.len() { return }
+    let i = a.order[a.procs.selected]
+    a.confirm = .Signal { pid: a.data.procs[i].pid, name: a.data.procs[i].name.clone(), signal }
+}
+
+priv fn ask_trash(mut a: App) {
+    if a.tab != TAB_SPACE || !a.has_tree || a.scanning || a.space_view == SPACE_TYPES { return }
+    if a.space.selected >= a.rows.len() { return }
+    let n = a.rows[a.space.selected]
+    let path = path_of(a.tree, n)
+    let home = a.home.clone()
+    if n == 0 || a.tree.nodes[n].folded || a.tree.nodes[n].skipped || path == home || !path.starts_with("${home}/") {
+        a.status = "only items inside your home folder can be trashed from here"
+        return
+    }
+    a.confirm = .Trash { node: n, path, size: a.tree.nodes[n].size }
+}
+
+priv fn typed(mut a: App, code: u32, mods: u8) {
+    if code == terminal.KEY_ESCAPE {
+        a.typing = false
+        a.filter = ""
+    } else if code == terminal.KEY_ENTER {
+        a.typing = false
+    } else if code == terminal.KEY_BACKSPACE {
+        let kept = ""
+        let n = width(a.filter)
+        let i = 0u64
+        for c in a.filter.chars() {
+            if i + 1 < n { kept.push(std.text.from_scalar(c.to_u64().to_u32())) }
+            i += 1
+        }
+        a.filter = kept
+    } else if code == terminal.KEY_UP || code == terminal.KEY_DOWN {
+        move_selection(mut a, code == terminal.KEY_DOWN, 1)
+        return
+    } else if code >= 32 && code < 127 && (mods & terminal.MOD_CTRL) == 0 {
+        a.filter.push(std.text.from_scalar(code))
+    }
+    a.picked = 0
+    a.procs = Scroll {}
+    a.reorder()
+}
+
+/// The theme list: moving previews, enter keeps, escape puts the old one back.
+priv fn pick(mut a: App, code: u32) {
+    if code == terminal.KEY_UP || code == 'k' {
+        a.theme = (a.theme + THEME_COUNT - 1) % THEME_COUNT
+    } else if code == terminal.KEY_DOWN || code == 'j' || code == 't' || code == 'T' {
+        a.theme = (a.theme + 1) % THEME_COUNT
+    } else if code == terminal.KEY_ENTER {
+        a.picking = false
+    } else if code == terminal.KEY_ESCAPE || code == 'q' {
+        a.theme = a.before
+        a.picking = false
+    }
+}
+
+/// One key press. `code` is what the key types, or a `terminal.KEY_*` value.
+pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    if ctrl && (code == 'c' || code == 3) { return .Quit }
+    if code == 3 { return .Quit }
+
+    match a.confirm {
+        .None => {},
+        .Signal { pid, name: _, signal } => {
+            a.confirm = .None
+            if code == 'y' { return .Signal { pid, signal } }
+            return .None
+        }
+        .Trash { node, path, size: _ } => {
+            let target = path.clone()
+            a.confirm = .None
+            if code == 'y' { return .Trash { node, path: target } }
+            return .None
+        }
+    }
+    if a.typing {
+        typed(mut a, code, mods)
+        return .None
+    }
+    if a.picking {
+        pick(mut a, code)
+        return .None
+    }
+    if a.help {
+        a.help = false
+        return .None
+    }
+    a.status = ""
+
+    if code >= '1' && code <= '8' {
+        show_tab(mut a, (code - '1').to_u64())
+        return entered(a)
+    }
+    if code == 'q' { return .Quit }
+    if code == terminal.KEY_TAB {
+        let back = (mods & terminal.MOD_SHIFT) != 0
+        show_tab(mut a, if back { a.tab + TAB_COUNT - 1 } else { a.tab + 1 })
+        return entered(a)
+    }
+    if code == '?' {
+        a.help = true
+    } else if code == ' ' {
+        a.paused = !a.paused
+    } else if code == '+' || code == '=' {
+        a.interval_ms = next_speed(a.interval_ms, true)
+        let every = seconds(a.interval_ms)
+        a.status = "refreshing every ${every}"
+    } else if code == '-' {
+        a.interval_ms = next_speed(a.interval_ms, false)
+        let every = seconds(a.interval_ms)
+        a.status = "refreshing every ${every}"
+    } else if code == 't' {
+        a.theme = (a.theme + 1) % THEME_COUNT
+        let name = theme_name(a.theme)
+        a.status = "theme: ${name}"
+    } else if code == 'T' {
+        a.picking = true
+        a.before = a.theme
+    } else if code == 'b' {
+        a.glass = !a.glass
+        a.status = if a.glass { "transparency on: your terminal's own background shows through" } else { "transparency off: solid theme background" }
+    } else if code == 'i' {
+        a.plain = !a.plain
+    } else if code == terminal.KEY_UP || code == 'k' {
+        move_selection(mut a, false, 1)
+    } else if code == terminal.KEY_DOWN || code == 'j' {
+        move_selection(mut a, true, 1)
+    } else if code == terminal.KEY_PAGE_UP {
+        move_selection(mut a, false, if a.tab == TAB_PROC { a.procs.page } else { a.space.page })
+    } else if code == terminal.KEY_PAGE_DOWN {
+        move_selection(mut a, true, if a.tab == TAB_PROC { a.procs.page } else { a.space.page })
+    } else if code == terminal.KEY_HOME || code == 'g' {
+        move_selection(mut a, false, std.u32.MAX.to_u64())
+    } else if code == terminal.KEY_END || code == 'G' {
+        move_selection(mut a, true, std.u32.MAX.to_u64())
+    } else if code == terminal.KEY_ENTER || code == terminal.KEY_RIGHT || code == 'l' {
+        open_folder(mut a)
+    } else if code == terminal.KEY_BACKSPACE || code == terminal.KEY_LEFT || code == 'h' {
+        go_up(mut a)
+    } else if code == terminal.KEY_ESCAPE {
+        if a.scanning { return .CancelScan }
+        if a.tab == TAB_PROC && a.filter.len() > 0 {
+            a.filter = ""
+            a.reorder()
+        } else {
+            go_up(mut a)
+        }
+    } else if a.tab == TAB_PROC {
+        if code == 's' {
+            a.sort_by_column((a.sort + 1) % 4)
+        } else if code == '/' {
+            a.typing = true
+        } else if code == 'x' {
+            ask_signal(mut a, 15)
+        } else if code == 'K' {
+            ask_signal(mut a, 9)
+        }
+    } else if a.tab == TAB_SPACE && !a.scanning {
+        if code == 'v' {
+            show_view(mut a, a.space_view + 1)
+        } else if code == 'd' {
+            ask_trash(mut a)
+        } else if code == 'r' {
+            return .Scan(if a.has_tree { a.scan_root.clone() } else { a.home.clone() })
+        } else if code == '~' {
+            return .Scan(a.home.clone())
+        } else if code == '/' {
+            return .Scan(a.root.clone())
+        }
+    }
+    .None
+}
+
+/// Mouse clicks on tabs, view names and rows, and the wheel.
+pub fn on_mouse(mut a: App, kind: u8, col: u64, row: u64) -> Command {
+    if a.confirm is .Signal { .. } | .Trash { .. } { return .None }
+    if a.picking {
+        if kind == terminal.MOUSE_SCROLL_UP { pick(mut a, terminal.KEY_UP) }
+        if kind == terminal.MOUSE_SCROLL_DOWN { pick(mut a, terminal.KEY_DOWN) }
+        if kind == terminal.MOUSE_PRESS { a.picking = false }
+        return .None
+    }
+    if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+        move_selection(mut a, kind == terminal.MOUSE_SCROLL_DOWN, 3)
+        return .None
+    }
+    if kind != terminal.MOUSE_PRESS { return .None }
+    if a.help {
+        a.help = false
+        return .None
+    }
+    for i in 0..a.tabs.len() {
+        if a.tabs[i].holds(col, row) {
+            show_tab(mut a, i)
+            return entered(a)
+        }
+    }
+    if a.tab == TAB_SPACE {
+        for i in 0..a.views.len() {
+            if a.views[i].holds(col, row) {
+                show_view(mut a, i)
+                return .None
+            }
+        }
+    }
+    if a.tab == TAB_DASH || a.tab == TAB_PROC {
+        for i in 0..a.headers.len() {
+            if a.headers[i].0.holds(col, row) {
+                let column = a.headers[i].1
+                // A card picks its column; a title also turns it round when clicked twice.
+                if a.tab == TAB_DASH && a.headers[i].0.h > 1 {
+                    if a.sort != column { a.sort_by_column(column) }
+                } else {
+                    a.sort_by_column(column)
+                }
+                return .None
+            }
+        }
+    }
+    if (a.tab == TAB_PROC || a.tab == TAB_SPACE) && a.list_area.holds(col, row) {
+        let line = row - a.list_area.y
+        if a.tab == TAB_PROC {
+            let at = a.procs.offset + line
+            if at < a.order.len() {
+                a.procs.selected = at
+                a.picked = a.data.procs[a.order[at]].pid
+            }
+        } else {
+            let at = a.space.offset + line
+            if at < a.rows.len() {
+                // A second click on the selected row opens it.
+                if a.space.selected == at { open_folder(mut a) } else { a.space.selected = at }
+            }
+        }
+    }
+    .None
+}

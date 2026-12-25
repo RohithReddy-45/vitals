@@ -1,0 +1,300 @@
+namespace vitals
+
+fn cpu_total(a: App) -> u64 {
+    if a.data.usage.len() > 0 { a.data.usage[0] } else { 0 }
+}
+
+fn average(v: Vec<u64>) -> u64 {
+    let sum = 0u64
+    let n = 0u64
+    for x in v {
+        if x > 0 {
+            sum += x
+            n += 1
+        }
+    }
+    if n == 0 { 0 } else { sum / n }
+}
+
+fn latest(v: Vec<u64>) -> u64 {
+    if v.len() > 0 { v[v.len() - 1] } else { 0 }
+}
+
+/// An icon that hints at what kind of program `name` is.
+pub fn process_icon(name: str, rss: u64) -> u32 {
+    if rss == 0 { return 0xF0493 }
+    let n = lower(name)
+    if n.contains("helium") || n.contains("chrom") || n.contains("firefox") || n.contains("brave") { return 0xF059F }
+    if n.contains("zsh") || n.contains("bash") || n.contains("fish") || n.contains("tmux") || n.contains("kitty") { return 0xF018D }
+    if n.contains("code") || n.contains("claude") || n.contains("nvim") || n.contains("vim") || n == "t3" { return 0xF0174 }
+    if n.contains("docker") || n.contains("containerd") { return 0xF0868 }
+    if n.contains("vitals") { return 0xF05F6 }
+    0xF08C6
+}
+
+/// Rows of the ring gauges on a screen this tall; 0 falls back to flat meters.
+fn ring_rows(body_h: u64) -> u64 {
+    if body_h >= 33 { 7 } else if body_h >= 27 { 6 } else if body_h >= 22 { 5 } else { 0 }
+}
+
+/// Columns reserved for the text beside a ring, enough for `15.4 GiB total`.
+const FACTS_WIDTH: u64 = 14
+
+pub struct Stat {
+    code: u32
+    title: str
+    accent: u32
+    permille: u64
+    value: u64
+    unit: str
+    facts: Vec<(str, str)>
+    low: u32
+    high: u32
+}
+
+/// A headline figure: a ring with the number inside and a few facts beside it.
+fn stat_card(mut g: terminal.Grid, t: Theme, outer: Rect, rings: u64, s: Stat) {
+    // The unit sits in the card's corner, which leaves the number alone in the middle of its ring.
+    let r = card(mut g, t, outer, s.code, s.title, s.unit, s.accent)
+    if r.w == 0 || r.h == 0 { return }
+    let h = ring_that_fits(std.num.min(rings, r.h), r.w, t.aspect)
+    if h < 5 {
+        let _ = put(mut g, r.x, r.y, r.w, "${s.value}${s.unit}", strong(s.high, t.panel))
+        if r.h > 1 { meter(mut g, t, r.x, r.y + 1, r.w, s.permille, s.low, s.high, t.panel) }
+        if r.h > 2 && s.facts.len() > 0 {
+            let _ = put(mut g, r.x, r.y + 2, r.w, "${s.facts[0].0} ${s.facts[0].1}", ink(t.dim, t.panel))
+        }
+        return
+    }
+    let ring_w = ring_width(h, t.aspect)
+    let beside = r.w >= ring_w + 2 + 12
+    // Ring and facts are centred together. The facts get a fixed width, so that all four cards
+    // line up whatever their text says.
+    let group = if beside { ring_w + 2 + FACTS_WIDTH } else { ring_w }
+    let x = r.x + (if r.w > group { (r.w - group) / 2 } else { 0 })
+    let y = r.y + (r.h - h) / 2
+    ring(mut g, t, x, y, h, 0, s.permille, s.low, s.high)
+
+    let inside: u64 = if h >= 8 { 11 } else { 7 }
+    if big_width(s.value) <= inside {
+        // Half row `2y + h` is the ring's middle; the digits reach three half rows either side.
+        big(mut g, x + ring_w / 2 - big_width(s.value) / 2, y * 2 + h - 3, s.value, strong(t.title, t.panel))
+    } else {
+        put_center(mut g, x, ring_w, y + h / 2, "${s.value}${s.unit}", strong(t.title, t.panel))
+    }
+
+    if !beside { return }
+    let left = x + ring_w + 2
+    let w = r.x + r.w - left
+    let lines = std.num.min(s.facts.len(), r.h)
+    let top = r.y + (r.h - std.num.min(lines * 2, r.h)) / 2
+    let spaced = lines * 2 <= r.h
+    for i in 0..lines {
+        let line = top + i * (if spaced { 2u64 } else { 1 })
+        if line >= r.y + r.h { break }
+        let used = put(mut g, left, line, w, s.facts[i].0, strong(t.title, t.panel))
+        // Half a label reads worse than none.
+        if used + 1 + width(s.facts[i].1) <= w {
+            let _ = put(mut g, left + used + 1, line, w - used - 1, s.facts[i].1, ink(t.dim, t.panel))
+        }
+    }
+}
+
+fn headline(mut g: terminal.Grid, a: App, t: Theme, r: Rect, rings: u64) {
+    let cores = if a.data.usage.len() > 1 { a.data.usage.len() - 1 } else { 0 }
+    let cpu = cpu_total(a)
+    let mhz = average(a.data.mhz)
+    let load = a.data.load.split(" ")
+    let load1 = if load.len() > 0 { load[0].clone() } else { "-" }
+
+    let m = a.data.mem
+    let used = m.total - std.num.min(m.available, m.total)
+    let swap = m.swap_total - std.num.min(m.swap_free, m.swap_total)
+    let mem = ratio(used, m.total)
+
+    let disk_used = 0u64
+    let disk_free = 0u64
+    let disk_total = 0u64
+    let mount = "/"
+    if a.data.volumes.len() > 0 {
+        disk_used = a.data.volumes[0].used
+        disk_free = a.data.volumes[0].avail
+        disk_total = a.data.volumes[0].total
+        mount = a.data.volumes[0].mount.clone()
+    }
+    let disk = ratio(disk_used, disk_used + disk_free)
+
+    let temp = hottest(a.data.sensors)
+    let fan = 0u64
+    for s in a.data.sensors {
+        if s.fan { fan = std.num.max(fan, s.value) }
+    }
+
+    let w = r.w / 4
+    let fit = ring_that_fits(rings, if w > 4 { w - 4 } else { 0 }, t.aspect)
+    // Only what this system reports: Windows has no load average, and only Linux has clocks.
+    let cpu_facts: Vec<(str, str)> = []
+    if a.data.load.len() > 0 { cpu_facts.push((load1, "load")) }
+    if mhz > 0 { cpu_facts.push(("${mhz / 1000}.${mhz % 1000 / 100}", "GHz")) }
+    if cores > 0 { cpu_facts.push(("${cores}", "cores")) }
+    if cpu_facts.len() < 3 { cpu_facts.push(("${a.data.procs.len()}", "tasks")) }
+    stat_card(mut g, t, box_at(r.x, r.y, w, r.h), fit, Stat {
+        code: 0xF0EE0, title: "CPU", accent: t.accent, permille: cpu, value: cpu / 10, unit: "%",
+        facts: cpu_facts,
+        low: t.teal, high: t.accent,
+    })
+    let used_s = human(used)
+    let total_s = human(m.total)
+    let swap_s = human(swap)
+    stat_card(mut g, t, box_at(r.x + w, r.y, w, r.h), fit, Stat {
+        code: 0xF035B, title: "MEMORY", accent: t.accent2, permille: mem, value: mem / 10, unit: "%",
+        facts: [(used_s, "used"), (total_s, "total"), (swap_s, "swap")],
+        low: t.accent, high: t.accent2,
+    })
+    let free_s = human(disk_free)
+    let size_s = human(disk_total)
+    stat_card(mut g, t, box_at(r.x + w * 2, r.y, w, r.h), fit, Stat {
+        code: 0xF02CA, title: "DISK", accent: t.peach, permille: disk, value: disk / 10, unit: "%",
+        facts: [(free_s, "free"), (size_s, mount), ("5", "explore")],
+        low: t.warn, high: heat(t, disk),
+    })
+    let spin = if fan > 0 { "${fan}" } else { "-" }
+    let battery = if a.data.battery.len() > 0 { percent(a.data.battery_permille) } else { "-" }
+    let up = duration(a.data.uptime)
+    let last = box_at(r.x + w * 3, r.y, r.w - w * 3, r.h)
+    if temp > 0 {
+        stat_card(mut g, t, last, fit, Stat {
+            code: 0xF050F, title: "THERMAL", accent: t.bad, permille: std.num.min(temp * 10, 1000), value: temp, unit: "°C",
+            facts: [(spin, "rpm"), (battery, "battery"), (up, "up")],
+            low: t.good, high: heat(t, std.num.min(temp * 10, 1000)),
+        })
+    } else if a.data.battery.len() > 0 {
+        // macOS and Windows keep temperatures behind drivers, so the battery takes this place.
+        let level = a.data.battery_permille
+        stat_card(mut g, t, last, fit, Stat {
+            code: 0xF0079, title: "BATTERY", accent: t.good, permille: level, value: level / 10, unit: "%",
+            facts: [(a.data.battery.clone(), ""), (up, "up")],
+            low: t.teal, high: t.good,
+        })
+    } else {
+        let share = ratio(swap, m.swap_total)
+        stat_card(mut g, t, last, fit, Stat {
+            code: 0xF035B, title: "SWAP", accent: t.teal, permille: share, value: share / 10, unit: "%",
+            facts: [(human(swap), "used"), (human(m.swap_total), "total"), (up, "up")],
+            low: t.good, high: t.teal,
+        })
+    }
+}
+
+fn history_card(mut g: terminal.Grid, a: App, t: Theme, outer: Rect) {
+    // A processor name cut in half says nothing, so it shows only when it fits.
+    let model = if width(a.data.cpu_model) + 24 <= outer.w { a.data.cpu_model.clone() } else { "" }
+    let r = card(mut g, t, outer, 0xF012A, "CPU history", model, t.accent)
+    if a.hist.cpu.len() > 0 {
+        graph(mut g, t, r, a.hist.cpu[0], 1000, t.teal, t.accent2, false)
+    }
+}
+
+/// One equaliser bar per core.
+fn cores_card(mut g: terminal.Grid, a: App, t: Theme, outer: Rect) {
+    let r = card(mut g, t, outer, 0xF061A, "cores", "", t.teal)
+    let cores = if a.data.usage.len() > 1 { a.data.usage.len() - 1 } else { 0 }
+    if r.h < 3 || r.w == 0 { return }
+    if cores == 0 {
+        put_center(mut g, r.x, r.w, r.y + r.h / 2, "total only here", ink(t.dim, t.panel))
+        return
+    }
+    let shown = std.num.min(cores, r.w / 2)
+    if shown == 0 { return }
+    let slot = r.w / shown
+    let bar_w = if slot > 1 { slot - 1 } else { 1 }
+    let left = r.x + (r.w - slot * shown + 1) / 2
+    for i in 0..shown {
+        let v = a.data.usage[i + 1]
+        let x = left + i * slot
+        column(mut g, t, x, r.y, bar_w, r.h - 2, v)
+        if bar_w >= 3 {
+            put_center(mut g, x, bar_w, r.y + r.h - 2, "${v / 10}", strong(heat(t, v), t.panel))
+        }
+        put_center(mut g, x, bar_w, r.y + r.h - 1, "${i}", ink(t.dim, t.panel))
+    }
+}
+
+/// Download grows up from the middle line and upload hangs below it.
+pub fn mirrored_network(mut g: terminal.Grid, a: App, t: Theme, r: Rect) {
+    if r.h < 4 || r.w == 0 { return }
+    let rx = rate(latest(a.hist.rx))
+    let tx = rate(latest(a.hist.tx))
+    let rx_top = window_peak(a.hist.rx, r.w, 1024)
+    let tx_top = window_peak(a.hist.tx, r.w, 1024)
+    let rx_peak = rate(rx_top)
+    let tx_peak = rate(tx_top)
+    let down = icon(t, 0xF01DA)
+    let up = icon(t, 0xF0552)
+    row_pair(mut g, r, 0, "${down}${rx}", "peak ${rx_peak}", strong(t.good, t.panel), ink(t.dim, t.panel))
+    let inner = r.h - 2
+    let half = (inner + 1) / 2
+    graph(mut g, t, box_at(r.x, r.y + 1, r.w, half), a.hist.rx, rx_top, mix(t.panel, t.good, 1, 2), t.good, false)
+    graph(mut g, t, box_at(r.x, r.y + 1 + half, r.w, inner - half), a.hist.tx, tx_top, mix(t.panel, t.accent2, 1, 2), t.accent2, true)
+    row_pair(mut g, r, r.h - 1, "${up}${tx}", "peak ${tx_peak}", strong(t.accent2, t.panel), ink(t.dim, t.panel))
+}
+
+fn top_card(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect) {
+    let note = "${a.data.procs.len()} running"
+    let by = sort_name(a.sort)
+    let r = card(mut g, t, outer, 0xF0493, "top processes by ${by}", note, t.peach)
+    if r.h < 2 || r.w < 24 { return }
+    column_title(mut g, mut a, t, box_at(r.x, r.y, 10, 1), "  NAME", 3)
+    column_title(mut g, mut a, t, box_at(r.x + r.w - 15, r.y, 6, 1), " CPU%", 0)
+    column_title(mut g, mut a, t, box_at(r.x + r.w - 6, r.y, 6, 1), "  MEM", 1)
+    let everyone: Vec<u64> = []
+    for i in 0..a.data.procs.len() { everyone.push(i) }
+    let order = sorted(a.data.procs, everyone, a.sort, a.reverse)
+    let busiest = 1000u64
+    for p in a.data.procs { busiest = std.num.max(busiest, p.cpu) }
+    let meter_w = if r.w >= 56 { std.num.min(r.w - 44, 40) } else { 0 }
+    for n in 0..std.num.min(order.len(), r.h - 1) {
+        let i = order[n]
+        let y = r.y + 1 + n
+        let bg = if n % 2 == 1 { mix(t.panel, t.track, 2, 5) } else { t.panel }
+        fill(mut g, box_at(r.x - 1, y, r.w + 2, 1), bg)
+        let cpu = a.data.procs[i].cpu
+        let color = heat(t, std.num.min(cpu, 1000))
+        let mark = icon(t, process_icon(a.data.procs[i].name, a.data.procs[i].rss))
+        let used = put(mut g, r.x, y, 2, mark, ink(series(t, a.data.procs[i].pid), bg))
+        let name_w = if meter_w > 0 { r.w - meter_w - 22 } else { r.w - 18 }
+        let _ = put(mut g, r.x + used, y, name_w, a.data.procs[i].name, strong(t.title, bg))
+        if meter_w > 0 {
+            meter(mut g, t, r.x + r.w - meter_w - 18, y, meter_w, ratio(cpu, busiest), t.good, color, bg)
+        }
+        put_right(mut g, r.x, r.x + r.w - 10, y, "${cpu / 10}.${cpu % 10}%", strong(color, bg))
+        let mem = human(a.data.procs[i].rss)
+        put_right(mut g, r.x, r.x + r.w, y, mem, ink(t.text, bg))
+    }
+}
+
+pub fn paint_dashboard(mut g: terminal.Grid, mut a: App, t: Theme, body: Rect) {
+    let rings = ring_rows(body.h)
+    let head_h = if rings > 0 { rings + 2 } else { 5 }
+    headline(mut g, a, t, box_at(body.x, body.y, body.w, head_h), rings)
+    // Clicking the CPU or memory card sorts the process list by it.
+    let quarter = body.w / 4
+    a.headers.push((box_at(body.x, body.y, quarter, head_h), 0))
+    a.headers.push((box_at(body.x + quarter, body.y, quarter, head_h), 1))
+
+    let y = body.y + head_h
+    let rest = body.h - head_h
+    let mid = std.num.max(rest * 9 / 20, 4)
+    let cores = if a.data.usage.len() > 1 { a.data.usage.len() - 1 } else { 1 }
+    let per = if body.w >= 130 { 4u64 } else if body.w >= 90 { 3 } else { 2 }
+    let cores_w = std.num.min(std.num.max(cores * per + 4, 16), body.w / 2)
+    history_card(mut g, a, t, box_at(0, y, body.w - cores_w, mid))
+    cores_card(mut g, a, t, box_at(body.w - cores_w, y, cores_w, mid))
+
+    let low = y + mid
+    let left = rest - mid
+    let net_w = std.num.max(body.w * 7 / 20, 26)
+    let net = card(mut g, t, box_at(0, low, net_w, left), 0xF06F3, "network", "", t.good)
+    mirrored_network(mut g, a, t, net)
+    top_card(mut g, mut a, t, box_at(net_w, low, body.w - net_w, left))
+}

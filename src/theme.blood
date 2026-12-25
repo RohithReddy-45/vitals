@@ -1,0 +1,134 @@
+namespace vitals
+
+/// Every colour the app paints, as `0xRRGGBB`, plus whether the font has Nerd Font icons.
+@derive(Copy)
+pub struct Theme {
+    bg: u32
+    panel: u32
+    border: u32
+    track: u32
+    title: u32
+    text: u32
+    dim: u32
+    accent: u32
+    accent2: u32
+    teal: u32
+    peach: u32
+    good: u32
+    warn: u32
+    bad: u32
+    select: u32
+    icons: bool = true
+    /// Cell height over cell width, in hundredths, so that rings come out round.
+    aspect: u64 = 200
+}
+
+pub const THEME_COUNT: u64 = 20
+
+pub fn theme_names() -> Vec<str> {
+    [
+        "catppuccin mocha",
+        "catppuccin macchiato",
+        "catppuccin latte",
+        "tokyo night",
+        "tokyo night storm",
+        "gruvbox dark",
+        "gruvbox light",
+        "dracula",
+        "nord",
+        "rose pine",
+        "rose pine dawn",
+        "one dark",
+        "solarized dark",
+        "solarized light",
+        "everforest",
+        "kanagawa",
+        "monokai pro",
+        "ayu mirage",
+        "github dark",
+        "synthwave 84",
+    ]
+}
+
+pub fn theme_name(i: u64) -> str {
+    let names = theme_names()
+    if i < names.len() { names[i].clone() } else { names[0].clone() }
+}
+
+/// The theme with this name, ignoring case; spaces may be written as dashes.
+pub fn theme_index(name: str) -> Option<u64> {
+    let want = lower(name.replace("-", " "))
+    let names = theme_names()
+    for i in 0..names.len() {
+        if names[i] == want { return .Some(i) }
+    }
+    .None
+}
+
+priv fn palette(
+    bg: u32, panel: u32, border: u32, track: u32, title: u32, text: u32, dim: u32, accent: u32,
+    accent2: u32, teal: u32, peach: u32, good: u32, warn: u32, bad: u32, select: u32,
+) -> Theme {
+    Theme { bg, panel, border, track, title, text, dim, accent, accent2, teal, peach, good, warn, bad, select }
+}
+
+pub fn theme_at(i: u64) -> Theme {
+    match i {
+        0 => palette(0x11111b, 0x181825, 0x45475a, 0x313244, 0xcdd6f4, 0xbac2de, 0x6c7086, 0x89b4fa, 0xcba6f7, 0x94e2d5, 0xfab387, 0xa6e3a1, 0xf9e2af, 0xf38ba8, 0x313244),
+        1 => palette(0x1e2030, 0x24273a, 0x494d64, 0x363a4f, 0xcad3f5, 0xb8c0e0, 0x6e738d, 0x8aadf4, 0xc6a0f6, 0x8bd5ca, 0xf5a97f, 0xa6da95, 0xeed49f, 0xed8796, 0x363a4f),
+        2 => palette(0xeff1f5, 0xe6e9ef, 0xbcc0cc, 0xccd0da, 0x4c4f69, 0x5c5f77, 0x8c8fa1, 0x1e66f5, 0x8839ef, 0x179299, 0xfe640b, 0x40a02b, 0xdf8e1d, 0xd20f39, 0xccd0da),
+        3 => palette(0x16161e, 0x1a1b26, 0x3b4261, 0x292e42, 0xc0caf5, 0xa9b1d6, 0x565f89, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xff9e64, 0x9ece6a, 0xe0af68, 0xf7768e, 0x2d3f76),
+        4 => palette(0x1f2335, 0x24283b, 0x414868, 0x2f334d, 0xc0caf5, 0xa9b1d6, 0x565f89, 0x7aa2f7, 0xbb9af7, 0x73daca, 0xff9e64, 0x9ece6a, 0xe0af68, 0xf7768e, 0x364a82),
+        5 => palette(0x1d2021, 0x232627, 0x504945, 0x3c3836, 0xfbf1c7, 0xd5c4a1, 0x7c6f64, 0x83a598, 0xd3869b, 0x8ec07c, 0xfe8019, 0xb8bb26, 0xfabd2f, 0xfb4934, 0x45403d),
+        6 => palette(0xf9f5d7, 0xfbf1c7, 0xbdae93, 0xebdbb2, 0x3c3836, 0x504945, 0x928374, 0x076678, 0x8f3f71, 0x427b58, 0xaf3a03, 0x79740e, 0xb57614, 0x9d0006, 0xebdbb2),
+        7 => palette(0x21222c, 0x282a36, 0x44475a, 0x383a4a, 0xf8f8f2, 0xd6d6e0, 0x6272a4, 0x8be9fd, 0xbd93f9, 0x8be9fd, 0xffb86c, 0x50fa7b, 0xf1fa8c, 0xff5555, 0x44475a),
+        8 => palette(0x272c36, 0x2e3440, 0x4c566a, 0x3b4252, 0xeceff4, 0xd8dee9, 0x6b7894, 0x88c0d0, 0xb48ead, 0x8fbcbb, 0xd08770, 0xa3be8c, 0xebcb8b, 0xbf616a, 0x434c5e),
+        9 => palette(0x191724, 0x1f1d2e, 0x403d52, 0x26233a, 0xe0def4, 0xc8c5e0, 0x6e6a86, 0x9ccfd8, 0xc4a7e7, 0x31748f, 0xebbcba, 0x9ccfd8, 0xf6c177, 0xeb6f92, 0x403d52),
+        10 => palette(0xfaf4ed, 0xfffaf3, 0xcecacd, 0xf2e9e1, 0x575279, 0x6e6a8f, 0x9893a5, 0x286983, 0x907aa9, 0x56949f, 0xd7827e, 0x56949f, 0xea9d34, 0xb4637a, 0xdfdad9),
+        11 => palette(0x21252b, 0x282c34, 0x3e4451, 0x333842, 0xd7dae0, 0xabb2bf, 0x5c6370, 0x61afef, 0xc678dd, 0x56b6c2, 0xd19a66, 0x98c379, 0xe5c07b, 0xe06c75, 0x3e4451),
+        12 => palette(0x002b36, 0x073642, 0x586e75, 0x0a4250, 0xeee8d5, 0x93a1a1, 0x657b83, 0x268bd2, 0x6c71c4, 0x2aa198, 0xcb4b16, 0x859900, 0xb58900, 0xdc322f, 0x0d4a59),
+        13 => palette(0xfdf6e3, 0xeee8d5, 0x93a1a1, 0xe0dbc7, 0x073642, 0x586e75, 0x93a1a1, 0x268bd2, 0x6c71c4, 0x2aa198, 0xcb4b16, 0x859900, 0xb58900, 0xdc322f, 0xddd6c1),
+        14 => palette(0x272e33, 0x2d353b, 0x475258, 0x3d484d, 0xd3c6aa, 0xc5b89d, 0x7a8478, 0x7fbbb3, 0xd699b6, 0x83c092, 0xe69875, 0xa7c080, 0xdbbc7f, 0xe67e80, 0x475258),
+        15 => palette(0x16161d, 0x1f1f28, 0x54546d, 0x2a2a37, 0xdcd7ba, 0xc8c093, 0x727169, 0x7e9cd8, 0x957fb8, 0x7aa89f, 0xffa066, 0x98bb6c, 0xe6c384, 0xe46876, 0x2d4f67),
+        16 => palette(0x221f22, 0x2d2a2e, 0x5b595c, 0x403e41, 0xfcfcfa, 0xc1c0c0, 0x727072, 0x78dce8, 0xab9df2, 0x78dce8, 0xfc9867, 0xa9dc76, 0xffd866, 0xff6188, 0x403e41),
+        17 => palette(0x1c212b, 0x242936, 0x3d4455, 0x323844, 0xd9d7ce, 0xcccac2, 0x707a8c, 0x73d0ff, 0xdfbfff, 0x95e6cb, 0xffad66, 0xd5ff80, 0xffd173, 0xf28779, 0x343d4f),
+        18 => palette(0x010409, 0x0d1117, 0x30363d, 0x21262d, 0xe6edf3, 0xc9d1d9, 0x6e7681, 0x58a6ff, 0xbc8cff, 0x39c5cf, 0xf0883e, 0x3fb950, 0xd29922, 0xf85149, 0x21262d),
+        _ => palette(0x1f1a2e, 0x262335, 0x495495, 0x34294f, 0xffffff, 0xd5d0ea, 0x848bbd, 0x36f9f6, 0xff7edb, 0x72f1b8, 0xf97e72, 0x72f1b8, 0xfede5d, 0xfe4450, 0x463465),
+    }
+}
+
+/// `a` blended toward `b` by `num / den`.
+pub fn mix(a: u32, b: u32, num: u64, den: u64) -> u32 {
+    let n = if num > den { den } else { num }
+    if den == 0 { return a }
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let from = ((a >> shift) & 255).to_u64()
+        let to = ((b >> shift) & 255).to_u64()
+        let c = (from * (den - n) + to * n) / den
+        out = out | (c.to_u32() << shift)
+    }
+    out
+}
+
+/// Green through amber to red as `permille` rises.
+pub fn heat(t: Theme, permille: u64) -> u32 {
+    if permille < 500 {
+        mix(t.good, t.warn, permille, 500)
+    } else {
+        mix(t.warn, t.bad, permille - 500, 450)
+    }
+}
+
+/// A stable distinct colour for the `i`th item of a set (treemap tiles, legend entries).
+pub fn series(t: Theme, i: u64) -> u32 {
+    match i % 7 {
+        0 => t.accent,
+        1 => t.accent2,
+        2 => t.teal,
+        3 => t.peach,
+        4 => t.good,
+        5 => t.bad,
+        _ => t.warn,
+    }
+}

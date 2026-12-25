@@ -1,0 +1,631 @@
+/// Readers for `/proc` and `/sys`. Every parser takes text so tests can feed it fixtures.
+namespace vitals
+
+/// Sensors are polled at most this often.
+pub const SENSOR_EVERY_NS: u64 = 5_000_000_000
+
+@derive(Copy)
+pub struct CpuTimes {
+    total: u64 = 0
+    idle: u64 = 0
+}
+
+@derive(Copy)
+pub struct Mem {
+    total: u64 = 0
+    free: u64 = 0
+    available: u64 = 0
+    buffers: u64 = 0
+    cached: u64 = 0
+    shmem: u64 = 0
+    slab: u64 = 0
+    swap_total: u64 = 0
+    swap_free: u64 = 0
+}
+
+pub struct NetIf {
+    name: str
+    rx: u64
+    tx: u64
+    rx_rate: u64 = 0
+    tx_rate: u64 = 0
+    up: bool = false
+}
+
+pub struct DiskIo {
+    name: str
+    read: u64
+    written: u64
+    busy_ms: u64
+    read_rate: u64 = 0
+    write_rate: u64 = 0
+    busy: u64 = 0
+}
+
+pub struct Volume {
+    device: str
+    kind: str
+    mount: str
+    total: u64
+    used: u64
+    avail: u64
+}
+
+pub struct Proc {
+    pid: u64
+    ppid: u64 = 0
+    name: str
+    cmd: str = ""
+    user: str = ""
+    state: str = "?"
+    /// Start time in clock ticks; with the pid it identifies one process.
+    started: u64 = 0
+    ticks: u64 = 0
+    cpu: u64 = 0
+    /// The CPU figure the list is sorted by; it follows `cpu` only when that has really moved.
+    rank: u64 = 0
+    rss: u64 = 0
+    threads: u64 = 0
+}
+
+pub struct Sensor {
+    chip: str
+    label: str
+    fan: bool
+    value: u64
+}
+
+pub struct Port {
+    proto: str
+    port: u64
+    address: str
+    inode: u64
+    owner: str = ""
+}
+
+pub struct Sample {
+    cpus: Vec<CpuTimes> = []
+    usage: Vec<u64> = []
+    mhz: Vec<u64> = []
+    mem: Mem = Mem {}
+    nets: Vec<NetIf> = []
+    disks: Vec<DiskIo> = []
+    volumes: Vec<Volume> = []
+    procs: Vec<Proc> = []
+    sensors: Vec<Sensor> = []
+    ports: Vec<Port> = []
+    load: str = ""
+    uptime: u64 = 0
+    threads: u64 = 0
+    host: str = ""
+    kernel: str = ""
+    cpu_model: str = ""
+    battery: str = ""
+    battery_permille: u64 = 0
+    gpu: str = ""
+    at_ns: u64 = 0
+    /// When the sensors and battery were last read.
+    sensed_ns: u64 = 0
+}
+
+/// Space- and tab-separated fields of `line`.
+pub fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let flat = line.replace("\t", " ")
+    for part in flat.split(" ") {
+        if part.len() > 0 { out.push(part.clone()) }
+    }
+    out
+}
+
+pub fn num(s: str) -> u64 {
+    std.num.parse_u64(s.trim()) ?? 0
+}
+
+fn field(w: Vec<str>, i: u64) -> u64 {
+    if i < w.len() { num(w[i]) } else { 0 }
+}
+
+/// The aggregate `cpu` row first, then one entry per core.
+pub fn parse_stat(text: str) -> Vec<CpuTimes> {
+    let out: Vec<CpuTimes> = []
+    for line in text.split("\n") {
+        if !line.starts_with("cpu") { continue }
+        let w = words(line)
+        let total = 0u64
+        for i in 1..std.num.min(w.len(), 9) { total += num(w[i]) }
+        out.push(CpuTimes { total, idle: field(w, 4) + field(w, 5) })
+    }
+    out
+}
+
+/// Busy share of each CPU between two readings, in permille.
+pub fn cpu_usage(before: Vec<CpuTimes>, after: Vec<CpuTimes>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..after.len() {
+        if i >= before.len() || after[i].total <= before[i].total {
+            out.push(0)
+            continue
+        }
+        let total = after[i].total - before[i].total
+        let idle = if after[i].idle > before[i].idle { after[i].idle - before[i].idle } else { 0 }
+        out.push(ratio(if total > idle { total - idle } else { 0 }, total))
+    }
+    out
+}
+
+pub fn parse_meminfo(text: str) -> Mem {
+    let m = Mem {}
+    for line in text.split("\n") {
+        let w = words(line)
+        if w.len() < 2 { continue }
+        let v = num(w[1]) * 1024
+        match w[0] {
+            "MemTotal:" => { m.total = v },
+            "MemFree:" => { m.free = v },
+            "MemAvailable:" => { m.available = v },
+            "Buffers:" => { m.buffers = v },
+            "Cached:" => { m.cached = v },
+            "Shmem:" => { m.shmem = v },
+            "Slab:" => { m.slab = v },
+            "SwapTotal:" => { m.swap_total = v },
+            "SwapFree:" => { m.swap_free = v },
+            _ => {},
+        }
+    }
+    m
+}
+
+pub fn parse_net(text: str) -> Vec<NetIf> {
+    let out: Vec<NetIf> = []
+    for line in text.split("\n") {
+        if !line.contains(":") { continue }
+        let parts = line.split(":")
+        if parts.len() < 2 { continue }
+        let name = parts[0].trim().clone()
+        let w = words(parts[1])
+        if w.len() < 10 || name == "lo" { continue }
+        out.push(NetIf { name, rx: num(w[0]), tx: num(w[8]) })
+    }
+    out
+}
+
+/// Whole disks only: partitions, loop, ram and zram devices are skipped.
+pub fn is_whole_disk(name: str) -> bool {
+    if name.starts_with("loop") || name.starts_with("ram") || name.starts_with("zram") || name.starts_with("dm-") {
+        return false
+    }
+    let last_digit = name.len() > 0 && name.byte(name.len() - 1) >= '0' && name.byte(name.len() - 1) <= '9'
+    if name.starts_with("sd") || name.starts_with("vd") || name.starts_with("hd") || name.starts_with("xvd") {
+        return !last_digit
+    }
+    if name.starts_with("nvme") || name.starts_with("mmcblk") {
+        return !name.contains("p")
+    }
+    false
+}
+
+pub fn parse_diskstats(text: str) -> Vec<DiskIo> {
+    let out: Vec<DiskIo> = []
+    for line in text.split("\n") {
+        let w = words(line)
+        if w.len() < 13 || !is_whole_disk(w[2]) { continue }
+        out.push(DiskIo { name: w[2].clone(), read: num(w[5]) * 512, written: num(w[9]) * 512, busy_ms: num(w[12]) })
+    }
+    out
+}
+
+/// `df -PkT` output, one entry per device (the shortest mount point wins).
+pub fn parse_df(text: str) -> Vec<Volume> {
+    let out: Vec<Volume> = []
+    let first = true
+    for line in text.split("\n") {
+        if first {
+            first = false
+            continue
+        }
+        let w = words(line)
+        if w.len() < 7 { continue }
+        let kind = w[1].clone()
+        let mount = w[6].clone()
+        for i in 7..w.len() {
+            mount.push(" ")
+            mount.push(w[i])
+        }
+        if kind == "tmpfs" || kind == "devtmpfs" || kind == "efivarfs" || kind == "squashfs" || (kind == "overlay" && mount != "/") {
+            continue
+        }
+        // Single files bind-mounted into a container are not disks of their own.
+        if mount == "/etc/hosts" || mount == "/etc/hostname" || mount == "/etc/resolv.conf" { continue }
+        let vol = Volume {
+            device: w[0].clone(), kind, mount,
+            total: num(w[2]) * 1024, used: num(w[3]) * 1024, avail: num(w[4]) * 1024,
+        }
+        let seen = false
+        for i in 0..out.len() {
+            if out[i].device == vol.device {
+                seen = true
+                if vol.mount.len() < out[i].mount.len() { out[i].mount = vol.mount.clone() }
+                break
+            }
+        }
+        if !seen && vol.total > 0 { out.push(move vol) }
+    }
+    out
+}
+
+/// One `/proc/PID/stat` line. The name may contain spaces and parentheses.
+pub fn parse_pid_stat(text: str) -> Option<Proc> {
+    let open = try { text.find("(")? } catch { std.NotFound { .. } => return .None }
+    let close = open
+    let at = open
+    while at < text.len() {
+        if text.byte(at) == ')' { close = at }
+        at += 1
+    }
+    if close <= open || close + 2 >= text.len() { return .None }
+    let name = text[open + 1..close].clone()
+    let pid = num(text[0..open])
+    let tail = text[close + 2..text.len()].clone()
+    let rest = words(tail)
+    if rest.len() < 22 { return .None }
+    .Some(Proc {
+        pid,
+        name,
+        state: rest[0].clone(),
+        ppid: num(rest[1]),
+        ticks: num(rest[11]) + num(rest[12]),
+        threads: num(rest[17]),
+        started: num(rest[19]),
+        rss: num(rest[21]) * 4096,
+    })
+}
+
+fn hex_value(s: str) -> u64 {
+    let v = 0u64
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let d = if c >= '0' && c <= '9' { (c - '0').to_u64() }
+            else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 }
+            else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 }
+            else { 0 }
+        v = v * 16 + d
+    }
+    v
+}
+
+/// Listening sockets from `/proc/net/{tcp,tcp6,udp,udp6}`.
+pub fn parse_ports(text: str, proto: str) -> Vec<Port> {
+    let out: Vec<Port> = []
+    let udp = proto.starts_with("udp")
+    for line in text.split("\n") {
+        let w = words(line)
+        if w.len() < 10 || !w[1].contains(":") { continue }
+        let want = if udp { "07" } else { "0A" }
+        if w[3] != want { continue }
+        let local = w[1].split(":")
+        let ip = local[0].clone()
+        let all_zero = true
+        for i in 0..ip.len() {
+            if ip.byte(i) != '0' { all_zero = false }
+        }
+        let loopback = ip == "0100007F" || ip == "3500007F" || ip == "3600007F" || ip == "00000000000000000000000001000000"
+        let address = if all_zero { "all interfaces" } else if loopback { "localhost" } else { "one address" }
+        out.push(Port { proto: proto.clone(), port: hex_value(local[1]), address: address.clone(), inode: num(w[9]) })
+    }
+    out
+}
+
+fn read_or_empty(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+fn read_num(path: str) -> u64 needs { std.sys.Fs } {
+    num(read_or_empty(path))
+}
+
+fn list_names(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => return out }
+    for e in entries { out.push(e.name.clone()) }
+    out
+}
+
+pub fn read_users() -> Map<u64, str> needs { std.sys.Fs } {
+    let users: Map<u64, str> = Map.new()
+    for line in read_or_empty("/etc/passwd").split("\n") {
+        let p = line.split(":")
+        if p.len() > 2 { users.insert(num(p[2]), p[0].clone()) }
+    }
+    users
+}
+
+fn read_cmdline(pid: u64) -> str needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read("/proc/${pid}/cmdline")? } catch { std.sys.IoError { .. } => return "" }
+    let flat = std.bytes.Bytes.with_capacity(std.num.min(raw.len(), 512))
+    for i in 0..std.num.min(raw.len(), 512) {
+        let b = raw[i]
+        flat.push_byte(if b < 32 { ' ' } else { b })
+    }
+    std.text.from_utf8_lossy(flat.view_of()).trim().clone()
+}
+
+fn owner_of(pid: u64, users: Map<u64, str>) -> str needs { std.sys.Fs } {
+    for line in read_or_empty("/proc/${pid}/status").split("\n") {
+        if !line.starts_with("Uid:") { continue }
+        let w = words(line)
+        if w.len() < 2 { break }
+        let uid = num(w[1])
+        return users.get_cloned(uid) ?? "${uid}"
+    }
+    "?"
+}
+
+/// Every process. The command line and owner of one already in `known` are reused, which
+/// saves two file reads per process on every refresh.
+pub fn read_procs(users: Map<u64, str>, known: Vec<Proc>) -> Vec<Proc> needs { std.sys.Fs } {
+    let seen: Map<u64, u64> = Map.new()
+    for i in 0..known.len() { seen.insert(known[i].pid, i) }
+    let out: Vec<Proc> = []
+    for name in list_names("/proc") {
+        if name.len() == 0 || name.byte(0) < '0' || name.byte(0) > '9' { continue }
+        let line = read_or_empty("/proc/${name}/stat")
+        if parse_pid_stat(line) is .Some(found) {
+            let p = found.clone()
+            let cached = false
+            if seen.lookup(p.pid) is .Some(i) {
+                // The same start time and name: not a reused pid, and it has not exec'd.
+                if known[i].started == p.started && known[i].name == p.name {
+                    p.cmd = known[i].cmd.clone()
+                    p.user = known[i].user.clone()
+                    cached = true
+                }
+            }
+            if !cached {
+                p.cmd = read_cmdline(p.pid)
+                p.user = owner_of(p.pid, users)
+            }
+            out.push(move p)
+        }
+    }
+    out
+}
+
+fn read_sensors() -> Vec<Sensor> needs { std.sys.Fs } {
+    let out: Vec<Sensor> = []
+    for hw in list_names("/sys/class/hwmon") {
+        let dir = "/sys/class/hwmon/${hw}"
+        let chip: str = read_or_empty("${dir}/name").trim().clone()
+        for file in list_names(dir) {
+            if !file.ends_with("_input") { continue }
+            let fan = file.starts_with("fan")
+            if !fan && !file.starts_with("temp") { continue }
+            let stem = file[0..file.len() - 6].clone()
+            let label: str = read_or_empty("${dir}/${stem}_label").trim().clone()
+            if label.len() == 0 { label = stem.clone() }
+            let raw = read_num("${dir}/${file}")
+            if raw == 0 && !fan { continue }
+            out.push(Sensor { chip: chip.clone(), label, fan, value: if fan { raw } else { raw / 1000 } })
+        }
+    }
+    out
+}
+
+fn read_battery(mut s: Sample) needs { std.sys.Fs } {
+    s.battery = ""
+    for name in list_names("/sys/class/power_supply") {
+        if !name.starts_with("BAT") { continue }
+        let dir = "/sys/class/power_supply/${name}"
+        let status: str = read_or_empty("${dir}/status").trim().clone()
+        let watts = read_num("${dir}/power_now") / 100_000
+        if watts == 0 {
+            watts = read_num("${dir}/current_now") / 1000 * (read_num("${dir}/voltage_now") / 1000) / 100_000
+        }
+        s.battery_permille = read_num("${dir}/capacity") * 10
+        s.battery = if watts > 0 { "${status} at ${watts / 10}.${watts % 10} W" } else { status }
+        break
+    }
+}
+
+fn read_gpu() -> str needs { std.sys.Fs } {
+    for name in list_names("/sys/class/drm") {
+        if !name.starts_with("card") || name.contains("-") { continue }
+        let cur = read_num("/sys/class/drm/${name}/gt_cur_freq_mhz")
+        if cur > 0 {
+            let max = read_num("/sys/class/drm/${name}/gt_max_freq_mhz")
+            return "Intel ${name}: ${cur} of ${max} MHz"
+        }
+        let busy = read_or_empty("/sys/class/drm/${name}/device/gpu_busy_percent")
+        if busy.len() > 0 {
+            let pct = num(busy)
+            return "${name}: ${pct}% busy"
+        }
+    }
+    ""
+}
+
+pub fn read_host(mut s: Sample) needs { std.sys.Fs } {
+    s.host = read_or_empty("/proc/sys/kernel/hostname").trim().clone()
+    s.kernel = read_or_empty("/proc/sys/kernel/osrelease").trim().clone()
+    for line in read_or_empty("/proc/cpuinfo").split("\n") {
+        if !line.starts_with("model name") { continue }
+        let p = line.split(":")
+        if p.len() > 1 { s.cpu_model = p[1].trim().clone() }
+        break
+    }
+}
+
+/// Fills in the owning process of each listening socket. Only the caller's own processes
+/// (or all of them, as root) expose their descriptors.
+pub fn resolve_owners(mut ports: Vec<Port>, procs: Vec<Proc>) needs { std.sys.Fs } {
+    let owners: Map<u64, str> = Map.new()
+    for p in procs {
+        let dir = "/proc/${p.pid}/fd"
+        for fd in list_names(dir) {
+            let target = std.sys.Fs.read_link("${dir}/${fd}") ?? ""
+            if !target.starts_with("socket:[") { continue }
+            let inode = num(target[8..target.len() - 1])
+            owners.insert(inode, "${p.name} (${p.pid})")
+        }
+    }
+    for i in 0..ports.len() {
+        ports[i].owner = owners.get_cloned(ports[i].inode) ?? ""
+    }
+}
+
+/// Linux's share of a sample, all from `/proc` and `/sys`.
+fn read_linux(prev: Sample, mut s: Sample, users: Map<u64, str>) needs { std.sys.Fs } {
+    s.cpus = parse_stat(read_or_empty("/proc/stat"))
+    for i in 1..s.cpus.len() {
+        let khz = read_num("/sys/devices/system/cpu/cpu${i - 1}/cpufreq/scaling_cur_freq")
+        s.mhz.push(khz / 1000)
+    }
+    s.mem = parse_meminfo(read_or_empty("/proc/meminfo"))
+    s.nets = parse_net(read_or_empty("/proc/net/dev"))
+    for i in 0..s.nets.len() {
+        s.nets[i].up = read_or_empty("/sys/class/net/${s.nets[i].name}/operstate").trim() == "up"
+    }
+    s.disks = parse_diskstats(read_or_empty("/proc/diskstats"))
+    s.procs = read_procs(users, prev.procs)
+
+    let load = words(read_or_empty("/proc/loadavg"))
+    if load.len() > 2 { s.load = "${load[0]}  ${load[1]}  ${load[2]}" }
+    let up = read_or_empty("/proc/uptime").split(".")
+    if up.len() > 0 { s.uptime = num(up[0]) }
+    // Some fan and temperature drivers (Dell's among them) interrupt every core to answer.
+    if prev.sensed_ns > 0 && s.at_ns < prev.sensed_ns + SENSOR_EVERY_NS {
+        s.sensors = prev.sensors.clone()
+        s.sensed_ns = prev.sensed_ns
+        s.battery = prev.battery.clone()
+        s.battery_permille = prev.battery_permille
+    } else {
+        s.sensors = read_sensors()
+        s.sensed_ns = s.at_ns
+        read_battery(mut s)
+    }
+    s.gpu = read_gpu()
+}
+
+/// Turns counters into rates and CPU shares against the previous sample.
+pub fn derive_rates(prev: Sample, mut s: Sample) {
+    let elapsed_ms = if prev.at_ns == 0 || s.at_ns <= prev.at_ns { 0 } else { (s.at_ns - prev.at_ns) / 1_000_000 }
+    if s.cpus.len() > 0 { s.usage = cpu_usage(prev.cpus, s.cpus) }
+
+    for i in 0..s.nets.len() {
+        if elapsed_ms == 0 { continue }
+        for old in prev.nets {
+            if old.name != s.nets[i].name { continue }
+            if s.nets[i].rx >= old.rx { s.nets[i].rx_rate = (s.nets[i].rx - old.rx) * 1000 / elapsed_ms }
+            if s.nets[i].tx >= old.tx { s.nets[i].tx_rate = (s.nets[i].tx - old.tx) * 1000 / elapsed_ms }
+        }
+    }
+    for i in 0..s.disks.len() {
+        if elapsed_ms == 0 { continue }
+        for old in prev.disks {
+            if old.name != s.disks[i].name { continue }
+            if s.disks[i].read >= old.read { s.disks[i].read_rate = (s.disks[i].read - old.read) * 1000 / elapsed_ms }
+            if s.disks[i].written >= old.written { s.disks[i].write_rate = (s.disks[i].written - old.written) * 1000 / elapsed_ms }
+            if s.disks[i].busy_ms >= old.busy_ms { s.disks[i].busy = ratio(s.disks[i].busy_ms - old.busy_ms, elapsed_ms) }
+        }
+    }
+
+    // Linux counts process time in the same jiffies as the CPU totals. Elsewhere it is
+    // centiseconds, compared with the clock.
+    let jiffies = std.os.target() is .Linux
+    let total = if s.cpus.len() > 0 && prev.cpus.len() > 0 && s.cpus[0].total > prev.cpus[0].total {
+        s.cpus[0].total - prev.cpus[0].total
+    } else {
+        0
+    }
+    let cores = if s.cpus.len() > 1 { s.cpus.len() - 1 } else { 1 }
+    let before: Map<u64, u64> = Map.new()
+    for p in prev.procs { before.insert(p.pid, p.ticks) }
+    for i in 0..s.procs.len() {
+        s.threads += s.procs[i].threads
+        if before.lookup(s.procs[i].pid) is .Some(old) && s.procs[i].ticks >= old {
+            let spent = s.procs[i].ticks - old
+            if jiffies && total > 0 {
+                s.procs[i].cpu = spent * 1000 * cores / total
+            } else if !jiffies && elapsed_ms > 0 {
+                s.procs[i].cpu = spent * 10_000 / elapsed_ms
+            }
+        }
+    }
+}
+
+/// Reads everything cheap and derives rates from `prev`.
+pub fn take_sample(prev: Sample, users: Map<u64, str>) -> Sample needs { std.sys.Fs, std.sys.Process, std.sys.Env, WinSys } {
+    let s = Sample { at_ns: std.perf.now_ns() }
+    s.host = prev.host.clone()
+    s.kernel = prev.kernel.clone()
+    s.cpu_model = prev.cpu_model.clone()
+    s.volumes = prev.volumes.clone()
+    s.ports = prev.ports.clone()
+    if std.os.target() is .Windows {
+        read_windows(mut s)
+    } else if std.os.target() is .MacOs {
+        read_macos(mut s)
+    } else {
+        read_linux(prev, mut s, users)
+    }
+    derive_rates(prev, mut s)
+    s
+}
+
+pub fn read_volumes() -> Vec<Volume> needs { std.sys.Process, WinSys } {
+    if std.os.target() is .Windows { return windows_volumes() }
+    if std.os.target() is .MacOs { return parse_df_macos(output_of("df", ["-Pk"])) }
+    let cmd = std.sys.command("df")
+    std.sys.arg(mut cmd, "-PkT")
+    std.sys.timeout(mut cmd, 2_000_000_000)
+    try {
+        let out = std.sys.Process.run(cmd)?
+        parse_df(std.text.from_utf8_lossy(out.stdout))
+    } catch {
+        std.sys.IoError { .. } => [],
+        std.sys.Nonzero { .. } => [],
+    }
+}
+
+/// Copies each owner from `known`; true when `ports` holds a socket that list has not seen.
+pub fn inherit_owners(mut ports: Vec<Port>, known: Vec<Port>) -> bool {
+    let seen: Map<u64, u64> = Map.new()
+    for i in 0..known.len() { seen.insert(known[i].inode, i) }
+    let fresh = false
+    for i in 0..ports.len() {
+        if seen.lookup(ports[i].inode) is .Some(at) {
+            ports[i].owner = known[at].owner.clone()
+        } else {
+            fresh = true
+        }
+    }
+    fresh
+}
+
+/// Listening sockets with their owners. Finding an owner means opening every descriptor of every
+/// process, so on Linux that happens only when a socket not in `known` has appeared.
+pub fn read_ports(procs: Vec<Proc>, known: Vec<Port>) -> Vec<Port> needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows {
+        let found = parse_netstat_windows(output_of("netstat", ["-ano"]), procs)
+        found.sort_by { x, y => x.port.cmp(y.port) }
+        return found
+    }
+    if std.os.target() is .MacOs {
+        let found = parse_lsof(output_of("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"]))
+        found.sort_by { x, y => x.port.cmp(y.port) }
+        return found
+    }
+    let out: Vec<Port> = []
+    for proto in ["tcp", "tcp6", "udp", "udp6"] {
+        for p in parse_ports(read_or_empty("/proc/net/${proto}"), proto) {
+            let dup = false
+            for i in 0..out.len() {
+                if out[i].port == p.port && out[i].proto.starts_with(p.proto[0..3]) && out[i].address == p.address { dup = true }
+            }
+            if !dup { out.push(p.clone()) }
+        }
+    }
+    out.sort_by { x, y => x.port.cmp(y.port) }
+    if inherit_owners(mut out, known) { resolve_owners(mut out, procs) }
+    out
+}

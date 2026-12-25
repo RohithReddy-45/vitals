@@ -1,0 +1,324 @@
+/// Painting primitives over `terminal.Grid`: cards, meters, rings, braille charts and big digits.
+namespace vitals
+
+@derive(Copy)
+pub struct Rect {
+    x: u64
+    y: u64
+    w: u64
+    h: u64
+}
+
+pub fn box_at(x: u64, y: u64, w: u64, h: u64) -> Rect { Rect { x, y, w, h } }
+
+pub fn Rect.holds(r: Rect, col: u64, row: u64) -> bool {
+    col >= r.x && col < r.x + r.w && row >= r.y && row < r.y + r.h
+}
+
+pub fn ink(fg: u32, bg: u32) -> terminal.Style {
+    terminal.style_fg_bg(terminal.hex_color(fg), terminal.hex_color(bg))
+}
+
+pub fn strong(fg: u32, bg: u32) -> terminal.Style {
+    terminal.style_full(terminal.hex_color(fg), terminal.hex_color(bg), terminal.ATTR_BOLD)
+}
+
+/// One cell holding the scalar `code`.
+pub fn dot(mut g: terminal.Grid, x: u64, y: u64, code: u32, style: terminal.Style) {
+    terminal.put_char(mut g, x, y, std.text.Char(code), style)
+}
+
+/// A Nerd Font icon and its trailing space, or nothing when icons are off.
+pub fn icon(t: Theme, code: u32) -> str {
+    if !t.icons || code == 0 { return "" }
+    let out = std.text.from_scalar(code)
+    out.push(" ")
+    out
+}
+
+/// Writes `s` from `(x, y)`, cut at `max` columns; returns the columns used.
+pub fn put(mut g: terminal.Grid, x: u64, y: u64, max: u64, s: str, style: terminal.Style) -> u64 {
+    if max == 0 { return 0 }
+    let used = width(s)
+    let _ = terminal.put_str_clipped(mut g, x, y, max, s, style)
+    if used > max { max } else { used }
+}
+
+/// Writes `s` so that it ends just before column `end`, never starting left of `min`.
+pub fn put_right(mut g: terminal.Grid, min: u64, end: u64, y: u64, s: str, style: terminal.Style) {
+    let w = width(s)
+    if end <= min { return }
+    let x = if end >= min + w { end - w } else { min }
+    let _ = put(mut g, x, y, end - x, s, style)
+}
+
+/// Writes `s` centred in the `w` columns from `x`.
+pub fn put_center(mut g: terminal.Grid, x: u64, w: u64, y: u64, s: str, style: terminal.Style) {
+    let n = width(s)
+    let left = if w > n { (w - n) / 2 } else { 0 }
+    let _ = put(mut g, x + left, y, w - left, s, style)
+}
+
+/// One row inside `r`: `left` flush left and `right` flush right.
+pub fn row_pair(mut g: terminal.Grid, r: Rect, line: u64, left: str, right: str, ls: terminal.Style, rs: terminal.Style) {
+    if line >= r.h { return }
+    let used = put(mut g, r.x, r.y + line, r.w, left, ls)
+    put_right(mut g, r.x + used + 1, r.x + r.w, r.y + line, right, rs)
+}
+
+pub fn fill(mut g: terminal.Grid, r: Rect, bg: u32) {
+    if r.w == 0 || r.h == 0 { return }
+    terminal.fill_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), std.text.Char(32), ink(bg, bg))
+}
+
+/// A solid label with rounded ends; returns the columns used.
+pub fn pill(mut g: terminal.Grid, t: Theme, x: u64, y: u64, max: u64, label: str, color: u32, behind: u32) -> u64 {
+    if max < 4 { return 0 }
+    if !t.icons {
+        return put(mut g, x, y, max, " ${label} ", strong(t.bg, color))
+    }
+    dot(mut g, x, y, 0xE0B6, ink(color, behind))
+    let used = put(mut g, x + 1, y, max - 2, label, strong(t.bg, color))
+    dot(mut g, x + 1 + used, y, 0xE0B4, ink(color, behind))
+    used + 2
+}
+
+/// A rounded card whose outline fades from `accent`, with a titled pill. Returns the inside.
+pub fn card(mut g: terminal.Grid, t: Theme, r: Rect, code: u32, title: str, note: str, accent: u32) -> Rect {
+    if r.w < 4 || r.h < 3 { return box_at(r.x, r.y, 0, 0) }
+    fill(mut g, r, t.panel)
+    let right = r.x + r.w - 1
+    let bottom = r.y + r.h - 1
+    let lit = mix(accent, t.panel, 1, 6)
+    for i in 1..r.w - 1 {
+        dot(mut g, r.x + i, r.y, 0x2500, ink(mix(lit, t.border, i, r.w), t.panel))
+        dot(mut g, r.x + i, bottom, 0x2500, ink(t.border, t.panel))
+    }
+    for i in 1..r.h - 1 {
+        let color = mix(lit, t.border, i, r.h - 1)
+        dot(mut g, r.x, r.y + i, 0x2502, ink(color, t.panel))
+        dot(mut g, right, r.y + i, 0x2502, ink(t.border, t.panel))
+    }
+    dot(mut g, r.x, r.y, 0x256D, ink(lit, t.panel))
+    dot(mut g, right, r.y, 0x256E, ink(t.border, t.panel))
+    dot(mut g, r.x, bottom, 0x2570, ink(t.border, t.panel))
+    dot(mut g, right, bottom, 0x256F, ink(t.border, t.panel))
+
+    let used = 0u64
+    if title.len() > 0 {
+        let mark = icon(t, code)
+        used = pill(mut g, t, r.x + 2, r.y, r.w - 4, "${mark}${title}", accent, t.panel)
+    }
+    if note.len() > 0 && (r.w > used + 9 || (width(note) <= 3 && r.w >= used + width(note) + 7)) {
+        let label = " ${note} "
+        put_right(mut g, r.x + 3 + used, r.x + r.w - 2, r.y, label, ink(mix(t.text, t.dim, 1, 2), t.panel))
+    }
+    box_at(r.x + 2, r.y + 1, r.w - 4, r.h - 2)
+}
+
+/// A slim horizontal meter whose colour runs from `low` to `high` along its length.
+pub fn meter(mut g: terminal.Grid, t: Theme, x: u64, y: u64, w: u64, permille: u64, low: u32, high: u32, behind: u32) {
+    if w == 0 { return }
+    let halves = (std.num.min(permille, 1000) * w * 2 + 500) / 1000
+    for i in 0..w {
+        let color = mix(low, high, i, if w > 1 { w - 1 } else { 1 })
+        if halves >= (i + 1) * 2 {
+            dot(mut g, x + i, y, 0x2501, ink(color, behind))
+        } else if halves == i * 2 + 1 {
+            dot(mut g, x + i, y, 0x2578, ink(color, behind))
+        } else {
+            dot(mut g, x + i, y, 0x2501, ink(t.track, behind))
+        }
+    }
+}
+
+/// A meter that warms from green toward red as it fills.
+pub fn gauge(mut g: terminal.Grid, t: Theme, x: u64, y: u64, w: u64, permille: u64, behind: u32) {
+    meter(mut g, t, x, y, w, permille, t.good, heat(t, permille), behind)
+}
+
+/// A vertical level bar `h` rows tall standing on row `y + h - 1`.
+pub fn column(mut g: terminal.Grid, t: Theme, x: u64, y: u64, w: u64, h: u64, permille: u64) {
+    if h == 0 { return }
+    let eighths = std.num.max(std.num.min(permille, 1000) * h * 8 / 1000, 1)
+    let slot = mix(t.panel, t.track, 2, 3)
+    for row in 0..h {
+        let level = h - 1 - row
+        let filled = if eighths >= (level + 1) * 8 { 8u64 } else if eighths > level * 8 { eighths - level * 8 } else { 0 }
+        let color = heat(t, (level + 1) * 1000 / h)
+        for i in 0..w {
+            terminal.put_eighth_v(mut g, x + i, y + row, filled.to_u8(), ink(color, slot))
+        }
+    }
+}
+
+/// The braille bit for the dot at column `side` (0 or 1), row `row` (0 to 3).
+fn braille_bit(side: u64, row: u64) -> u32 {
+    match row {
+        0 => if side == 0 { 1 } else { 8 },
+        1 => if side == 0 { 2 } else { 16 },
+        2 => if side == 0 { 4 } else { 32 },
+        _ => if side == 0 { 64 } else { 128 },
+    }
+}
+
+/// Cell height over width, in hundredths, from the terminal's size in cells and pixels.
+/// Terminals that report no pixel size get the usual 2 to 1.
+pub fn cell_aspect(cols: u64, rows: u64, width_px: u64, height_px: u64) -> u64 {
+    if cols == 0 || rows == 0 || width_px == 0 || height_px == 0 { return 200 }
+    std.num.clamp(height_px * cols * 100 / (rows * width_px), 160, 300)
+}
+
+/// Columns a ring `h` rows tall needs to be round: always odd, so that big numbers (an odd number
+/// of columns) sit exactly in its middle.
+pub fn ring_width(h: u64, aspect: u64) -> u64 {
+    let whole = (h * aspect + 50) / 100
+    if whole % 2 == 1 { whole } else { whole + 1 }
+}
+
+/// The tallest ring, up to `h` rows, that fits in `room` columns.
+pub fn ring_that_fits(h: u64, room: u64, aspect: u64) -> u64 {
+    let rows = h
+    while rows > 0 && ring_width(rows, aspect) > room { rows -= 1 }
+    rows
+}
+
+/// A round donut `h` rows tall. The arc covering `permille` of a turn, clockwise from `start`,
+/// is lit and shades from `low` to `high`.
+pub fn ring(mut g: terminal.Grid, t: Theme, x: u64, y: u64, h: u64, start: u64, permille: u64, low: u32, high: u32) {
+    if h < 3 { return }
+    let wide = ring_width(h, t.aspect)
+    // Coordinates are doubled, to keep the centre whole. A braille dot is `aspect / 200` times as
+    // tall as it is wide, so distances are measured in hundredths of a dot's width.
+    let middle_x = wide * 2
+    let middle_y = h * 4
+    let outer = std.num.min(middle_y * t.aspect, (middle_x - 1) * 200)
+    // Thin below seven rows, to leave the number room inside.
+    let thick: u64 = if h >= 7 { 3 } else { 2 }
+    let hole = outer - thick * 2 * 200
+    let span = std.num.min(permille, 1000)
+    for row in 0..h {
+        for col in 0..wide {
+            let lit: u32 = 0
+            let unlit: u32 = 0
+            let at = 0u64
+            for side in 0..2u64 {
+                for line in 0..4u64 {
+                    let px = (col * 2 + side) * 2 + 1
+                    let py = (row * 4 + line) * 2 + 1
+                    let right = px > middle_x
+                    let top = py < middle_y
+                    let ax = (if right { px - middle_x } else { middle_x - px }) * 200
+                    let ay = (if top { middle_y - py } else { py - middle_y }) * t.aspect
+                    let d = ax * ax + ay * ay
+                    if d > outer * outer || d < hole * hole { continue }
+                    // A diamond angle: close enough to the true angle at this size.
+                    let turn = if top && right { ax * 250 / (ax + ay) }
+                        else if right { 250 + ay * 250 / (ax + ay) }
+                        else if !top { 500 + ax * 250 / (ax + ay) }
+                        else { 750 + ay * 250 / (ax + ay) }
+                    let along = (turn + 1000 - start % 1000) % 1000
+                    if along < span {
+                        lit = lit | braille_bit(side, line)
+                        at = along
+                    } else {
+                        unlit = unlit | braille_bit(side, line)
+                    }
+                }
+            }
+            if lit != 0 {
+                let color = mix(low, high, at, std.num.max(span, 1))
+                dot(mut g, x + col, y + row, 0x2800 + lit, ink(color, t.panel))
+            } else if unlit != 0 {
+                dot(mut g, x + col, y + row, 0x2800 + unlit, ink(t.track, t.panel))
+            }
+        }
+    }
+}
+
+/// Rows of a 3 x 6 digit, top row in the highest bits. An even height lets a number be centred
+/// to within a quarter of a cell whatever it sits in.
+fn digit_bits(d: u64) -> u64 {
+    match d {
+        0 => 0x3db6f, 1 => 0x16497, 2 => 0x39f27, 3 => 0x39e4f, 4 => 0x2de49, 5 => 0x3ce4f, 6 => 0x3cf6f, 7 => 0x39249, 8 => 0x3df6f, _ => 0x3de4f,
+    }
+}
+
+pub fn digits(value: u64) -> u64 {
+    if value < 10 { 1 } else { 1 + digits(value / 10) }
+}
+
+/// Columns `big` needs for `value`.
+pub fn big_width(value: u64) -> u64 { digits(value) * 4 - 1 }
+
+/// `value` in digits six half rows tall, starting at half row `top` of the screen.
+pub fn big(mut g: terminal.Grid, x: u64, top: u64, value: u64, style: terminal.Style) {
+    let n = digits(value)
+    let rest = value
+    for i in 0..n {
+        let bits = digit_bits(rest % 10)
+        rest = rest / 10
+        let left = x + (n - 1 - i) * 4
+        for row in top / 2..(top + 5) / 2 + 1 {
+            for col in 0..3u64 {
+                let upper = digit_pixel(bits, top, row * 2, col)
+                let lower = digit_pixel(bits, top, row * 2 + 1, col)
+                let code: u32 = if upper && lower { 0x2588 } else if upper { 0x2580 } else if lower { 0x2584 } else { 32 }
+                if code != 32 { dot(mut g, left + col, row, code, style) }
+            }
+        }
+    }
+}
+
+/// Whether the digit that starts at half row `top` inks column `col` of half row `at`.
+fn digit_pixel(bits: u64, top: u64, at: u64, col: u64) -> bool {
+    if at < top || at >= top + 6 { return false }
+    (bits >> ((5 - (at - top)) * 3 + (2 - col))) & 1 == 1
+}
+
+/// A braille area chart, one sample per column with the newest at the right. It grows upward,
+/// or downward when `hanging`. Colour shades from `low` at the base to `high` at the tip.
+pub fn graph(mut g: terminal.Grid, t: Theme, r: Rect, series: Vec<u64>, peak: u64, low: u32, high: u32, hanging: bool) {
+    if r.w == 0 || r.h == 0 || peak == 0 { return }
+    let dots = r.h * 4
+    let n = series.len()
+    let shown = std.num.min(n, r.w)
+    let grid_ink = ink(mix(t.panel, t.border, 3, 4), t.panel)
+    let base = if hanging { 0u64 } else { r.h - 1 }
+    for col in 0..r.w {
+        let has = col >= r.w - shown
+        let at = if has { n - (r.w - col) } else { 0 }
+        let now = if has { std.num.max(ratio(std.num.min(series[at], peak), peak) * dots / 1000, 1) } else { 0 }
+        let before = if has && at > 0 { std.num.max(ratio(std.num.min(series[at - 1], peak), peak) * dots / 1000, 1) } else { now }
+        for row in 0..r.h {
+            let level = if hanging { row } else { r.h - 1 - row }
+            let mask: u32 = 0
+            for side in 0..2u64 {
+                // The left half sits midway between samples, which smooths the outline.
+                let height = if side == 0 { (now + before + 1) / 2 } else { now }
+                for line in 0..4u64 {
+                    let from_base = level * 4 + (if hanging { line } else { 3 - line })
+                    if from_base < height { mask = mask | braille_bit(side, line) }
+                }
+            }
+            let y = r.y + row
+            if mask != 0 {
+                let color = if r.h == 1 { high } else { mix(low, high, level, r.h - 1) }
+                dot(mut g, r.x + col, y, 0x2800 + mask, ink(color, t.panel))
+            } else if (row == base || (r.h >= 4 && level % (r.h / 3 + 1) == 0)) && col % 3 == 0 {
+                dot(mut g, r.x + col, y, 0x00B7, grid_ink)
+            }
+        }
+    }
+}
+
+/// The largest sample that `graph` would show in `columns`, at least `floor`.
+pub fn window_peak(series: Vec<u64>, columns: u64, floor: u64) -> u64 {
+    let n = series.len()
+    let shown = std.num.min(n, columns)
+    let best = floor
+    for i in 0..shown {
+        best = std.num.max(best, series[n - shown + i])
+    }
+    best
+}

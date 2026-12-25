@@ -1,0 +1,271 @@
+/// The space explorer: a ranked list beside a treemap, plus largest files, types and cleanup.
+namespace vitals
+
+/// A treemap cell: which node, its rectangle and its rank among its siblings.
+@derive(Copy)
+pub struct Tile {
+    node: u64
+    area: Rect
+    rank: u64
+}
+
+/// Splits `area` among `nodes[from..to]` in proportion to size by halving the weight along the
+/// longer side. Cells are about twice as tall as wide, which "longer" accounts for.
+pub fn treemap(sizes: Vec<u64>, nodes: Vec<u64>, from: u64, to: u64, area: Rect, mut out: Vec<Tile>) {
+    if from >= to || area.w == 0 || area.h == 0 { return }
+    if to - from == 1 {
+        out.push(Tile { node: nodes[from], area, rank: from })
+        return
+    }
+    let total = 0u64
+    for i in from..to { total += sizes[i] }
+    if total == 0 { return }
+    let split = from + 1
+    let head = sizes[from]
+    while split < to - 1 && head + sizes[split] / 2 <= total / 2 {
+        head += sizes[split]
+        split += 1
+    }
+    let share = ratio(head, total)
+    if area.w >= area.h * 2 {
+        let w = std.num.min(std.num.max((area.w * share + 500) / 1000, 1), area.w)
+        treemap(sizes, nodes, from, split, box_at(area.x, area.y, w, area.h), mut out)
+        treemap(sizes, nodes, split, to, box_at(area.x + w, area.y, area.w - w, area.h), mut out)
+    } else {
+        let h = std.num.min(std.num.max((area.h * share + 500) / 1000, 1), area.h)
+        treemap(sizes, nodes, from, split, box_at(area.x, area.y, area.w, h), mut out)
+        treemap(sizes, nodes, split, to, box_at(area.x, area.y + h, area.w, area.h - h), mut out)
+    }
+}
+
+fn file_icon(t: Tree, n: u64) -> u32 {
+    if t.nodes[n].dir { return 0xF024B }
+    if t.nodes[n].folded { return 0xF0222 }
+    match kind_of(t.nodes[n].name) {
+        0 => 0xF022B,
+        1 => 0xF021F,
+        2 => 0xF0223,
+        3 => 0xF05C4,
+        4 => 0xF0219,
+        5 => 0xF022E,
+        6 => 0xF01BC,
+        _ => 0xF0214,
+    }
+}
+
+fn paint_treemap(mut g: terminal.Grid, a: App, t: Theme, outer: Rect) {
+    let r = card(mut g, t, outer, 0xF056E, "map", "", t.accent2)
+    let sizes: Vec<u64> = []
+    let nodes: Vec<u64> = []
+    for n in a.rows {
+        if nodes.len() >= 24 || a.tree.nodes[n].size == 0 { break }
+        sizes.push(a.tree.nodes[n].size)
+        nodes.push(n)
+    }
+    let tiles: Vec<Tile> = []
+    treemap(sizes, nodes, 0, nodes.len(), r, mut tiles)
+    for tile in tiles {
+        let chosen = tile.rank == a.space.selected
+        let color = series(t, tile.rank)
+        let top = if chosen { color } else { mix(t.panel, color, 11, 20) }
+        let low = if chosen { mix(color, t.panel, 1, 5) } else { mix(t.panel, color, 1, 4) }
+        let area = tile.area
+        // Each tile shades downward and leaves a sliver of the card on its right and top.
+        for row in 0..area.h {
+            let shade = mix(top, low, row, std.num.max(area.h, 2) - 1)
+            let y = area.y + row
+            fill(mut g, box_at(area.x, y, area.w, 1), shade)
+            if area.w > 1 {
+                terminal.put_eighth_h(mut g, area.x + area.w - 1, y, 6, ink(shade, t.panel))
+            }
+        }
+        if area.h >= 2 && area.w >= 2 {
+            for x in area.x..area.x + area.w - 1 { terminal.put_eighth_v(mut g, x, area.y, 6, ink(top, t.panel)) }
+            // The corner is both edges at once.
+            dot(mut g, area.x + area.w - 1, area.y, 0x2596, ink(top, t.panel))
+        }
+        if area.w >= 6 {
+            let first = if area.h >= 3 { 1u64 } else { 0 }
+            let shade = mix(top, low, first, std.num.max(area.h, 2) - 1)
+            let fg = if chosen { t.bg } else { t.title }
+            let mark = icon(t, file_icon(a.tree, tile.node))
+            let name = a.tree.nodes[tile.node].name.clone()
+            let _ = put(mut g, area.x + 1, area.y + first, area.w - 2, "${mark}${name}", strong(fg, shade))
+            if area.h >= first + 2 {
+                let under = mix(top, low, first + 1, std.num.max(area.h, 2) - 1)
+                let size = human(a.tree.nodes[tile.node].size)
+                let _ = put(mut g, area.x + 1, area.y + first + 1, area.w - 2, size, ink(fg, under))
+            }
+        }
+    }
+}
+
+/// Long paths keep their end, which is the part that identifies the file.
+fn keep_end(label: str, room: u64) -> str {
+    if width(label) <= room || room < 2 { return label.clone() }
+    let skip = width(label) - room + 1
+    let seen = 0u64
+    let tail = "…"
+    for c in label.chars() {
+        if seen >= skip { tail.push(std.text.from_scalar(c.to_u64().to_u32())) }
+        seen += 1
+    }
+    tail
+}
+
+fn paint_list(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect, code: u32, title: str, note: str) {
+    let r = card(mut g, t, outer, code, title, note, t.accent)
+    if r.h == 0 { return }
+    a.space.fit(a.rows.len(), r.h)
+    a.list_area = r
+    if a.rows.len() == 0 {
+        let _ = put(mut g, r.x, r.y, r.w, "nothing here", ink(t.dim, t.panel))
+        return
+    }
+    let whole = if a.space_view == SPACE_TREE { a.tree.nodes[a.at].size } else { a.tree.nodes[a.rows[0]].size }
+    let flat = a.space_view != SPACE_TREE
+    let bar_w = if r.w >= 100 { 24u64 } else if r.w >= 70 { 14 } else if r.w >= 48 { 8 } else { 0 }
+    let share_w = if r.w >= 60 { 7u64 } else { 0 }
+    let tail = bar_w + share_w + 11
+    for line in 0..r.h {
+        let at = a.space.offset + line
+        if at >= a.rows.len() { break }
+        let n = a.rows[at]
+        let y = r.y + line
+        let chosen = at == a.space.selected
+        let zebra = if line % 2 == 1 { mix(t.panel, t.track, 2, 5) } else { t.panel }
+        let bg = if chosen { t.select } else { zebra }
+        fill(mut g, box_at(r.x - 1, y, r.w + 2, 1), bg)
+        if chosen { dot(mut g, r.x - 1, y, 0x258C, ink(t.accent, bg)) }
+
+        let dir = a.tree.nodes[n].dir
+        let color = if dir { t.accent } else { t.text }
+        let mark = if t.icons { icon(t, file_icon(a.tree, n)) } else if dir { "▸ " } else { "  " }
+        let used = put(mut g, r.x, y, 2, mark, ink(if dir { t.accent } else { series(t, kind_of(a.tree.nodes[n].name)) }, bg))
+        if r.w <= used + tail { continue }
+        let room = r.w - used - tail - 1
+        let label = if flat {
+            keep_end(path_of(a.tree, n), room)
+        } else {
+            let name = a.tree.nodes[n].name.clone()
+            if a.tree.nodes[n].skipped { "${name}  (not scanned)" } else { name }
+        }
+        let _ = put(mut g, r.x + used, y, room, label, if dir { strong(color, bg) } else { ink(color, bg) })
+
+        let p = ratio(a.tree.nodes[n].size, whole)
+        let size = human(a.tree.nodes[n].size)
+        let x = r.x + r.w - tail
+        put_right(mut g, x, x + 10, y, size, strong(t.title, bg))
+        if bar_w > 0 { meter(mut g, t, x + 11, y, bar_w, p, t.accent, series(t, at), bg) }
+        if share_w > 0 {
+            // Flat lists compare bars with their largest item but report the share of everything.
+            let share = percent(if flat { ratio(a.tree.nodes[n].size, a.tree.nodes[0].size) } else { p })
+            put_right(mut g, r.x + r.w - share_w, r.x + r.w, y, share, ink(t.dim, bg))
+        }
+    }
+}
+
+fn paint_types(mut g: terminal.Grid, a: App, t: Theme, outer: Rect) {
+    let r = card(mut g, t, outer, 0xF056E, "space by file type", "", t.accent2)
+    let total = 0u64
+    for k in a.tree.kinds { total += k.size }
+    let keyed: Vec<(u64, u64)> = []
+    for i in 0..a.tree.kinds.len() { keyed.push((a.tree.kinds[i].size, i)) }
+    keyed.sort_by { x, y => y.0.cmp(x.0) }
+    let step = if keyed.len() * 3 <= r.h { 3u64 } else { 2 }
+    for n in 0..keyed.len() {
+        let line = n * step
+        if line + 1 >= r.h { break }
+        let i = keyed[n].1
+        let size = human(keyed[n].0)
+        let files = count(a.tree.kinds[i].files)
+        let share = percent(ratio(keyed[n].0, total))
+        row_pair(mut g, r, line, a.tree.kinds[i].name, "${size}  ·  ${files} files  ·  ${share}",
+            strong(t.title, t.panel), ink(t.text, t.panel))
+        let color = series(t, n)
+        meter(mut g, t, r.x, r.y + line + 1, r.w, ratio(keyed[n].0, total), mix(t.panel, color, 3, 5), color, t.panel)
+    }
+}
+
+/// A turning ring with the running totals while the disk is walked.
+fn paint_scanning(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
+    let r = card(mut g, t, body, 0xF024B, "space", "", t.accent)
+    if r.h < 5 { return }
+    if !a.scanning {
+        put_center(mut g, r.x, r.w, r.y + r.h / 2, "press r to scan ${a.home}", strong(t.accent, t.panel))
+        return
+    }
+    let h = if r.h >= 18 { 10u64 } else if r.h >= 13 { 7 } else { 0 }
+    let block = if h > 0 { h + 6 } else { 5 }
+    let y = r.y + (if r.h > block { (r.h - block) / 2 } else { 0 })
+    let below = y
+    if h > 0 {
+        let wide = ring_width(h, t.aspect)
+        let x = r.x + (r.w - std.num.min(wide, r.w)) / 2
+        ring(mut g, t, x, y, h, a.frame * 35, 300, t.accent, t.accent2)
+        let gigs = a.scanned_bytes / 1_073_741_824
+        big(mut g, x + wide / 2 - big_width(gigs) / 2, y * 2 + h - 3, gigs, strong(t.title, t.panel))
+        put_center(mut g, x, wide, y + h / 2 + 2, "GiB", ink(t.dim, t.panel))
+        below = y + h + 1
+    }
+    let files = count(a.scanned_files)
+    let bytes = human(a.scanned_bytes)
+    put_center(mut g, r.x, r.w, below, "scanning ${a.scan_root}", strong(t.accent, t.panel))
+    put_center(mut g, r.x, r.w, below + 2, "${files} files  ·  ${bytes}", strong(t.title, t.panel))
+    put_center(mut g, r.x, r.w, below + 4, "esc stops and shows what was found", ink(t.dim, t.panel))
+}
+
+pub fn paint_space(mut g: terminal.Grid, mut a: App, t: Theme, body: Rect) {
+    a.views.clear()
+    if a.scanning || !a.has_tree {
+        paint_scanning(mut g, a, t, body)
+        return
+    }
+
+    // The view switcher and a one-line summary of the scan.
+    fill(mut g, box_at(0, body.y, body.w, 1), t.bg)
+    let x = 1u64
+    let names = ["tree", "largest files", "by type", "cleanup"]
+    for i in 0..names.len() {
+        let start = x
+        if i == a.space_view {
+            x += pill(mut g, t, x, body.y, body.w - x, names[i], t.accent2, t.bg)
+        } else {
+            x += put(mut g, x, body.y, body.w - x, " ${names[i]} ", ink(t.dim, t.bg))
+        }
+        a.views.push(box_at(start, body.y, x - start, 1))
+        x += 1
+    }
+    let total = human(a.tree.nodes[0].size)
+    let files = count(a.tree.nodes[0].files)
+    let secs = a.tree.millis / 1000
+    let tenths = a.tree.millis % 1000 / 100
+    let summary = "${total} in ${files} files · ${secs}.${tenths}s"
+    if a.tree.errors > 0 {
+        let e = count(a.tree.errors)
+        summary.push(" · ${e} unreadable")
+    }
+    if a.tree.mounts > 0 { summary.push(" · ${a.tree.mounts} other filesystems skipped") }
+    if a.tree.truncated { summary.push(" · INCOMPLETE") }
+    put_right(mut g, x + 1, body.w - 1, body.y, summary, ink(t.text, t.bg))
+
+    let area = box_at(0, body.y + 1, body.w, body.h - 1)
+    if a.space_view == SPACE_TREE {
+        let here = path_of(a.tree, a.at)
+        let size = human(a.tree.nodes[a.at].size)
+        let list_w = if area.w >= 100 { area.w * 11 / 20 } else { area.w }
+        paint_list(mut g, mut a, t, box_at(0, area.y, list_w, area.h), 0xF024B, here, size)
+        if area.w >= 100 {
+            paint_treemap(mut g, a, t, box_at(list_w, area.y, area.w - list_w, area.h))
+        }
+    } else if a.space_view == SPACE_LARGEST {
+        paint_list(mut g, mut a, t, area, 0xF0214, "largest files", "anywhere under ${a.tree.root}")
+    } else if a.space_view == SPACE_TYPES {
+        paint_types(mut g, a, t, area)
+    } else {
+        let sum = 0u64
+        for n in a.rows { sum += a.tree.nodes[n].size }
+        let s = human(sum)
+        paint_list(mut g, mut a, t, area, 0xF0A7A, "rebuildable folders  ${s}", "caches and build output; check before removing")
+    }
+}

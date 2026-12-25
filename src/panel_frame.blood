@@ -1,0 +1,227 @@
+/// The header, footer, dialogs and the dispatch to each panel.
+namespace vitals
+
+pub fn tab_icon(i: u64) -> u32 {
+    match i {
+        0 => 0xF056E,
+        1 => 0xF0EE0,
+        2 => 0xF035B,
+        3 => 0xF02CA,
+        4 => 0xF024B,
+        5 => 0xF06F3,
+        6 => 0xF0493,
+        _ => 0xF050F,
+    }
+}
+
+priv fn paint_header(mut g: terminal.Grid, mut a: App, t: Theme, cols: u64) {
+    fill(mut g, box_at(0, 0, cols, 1), t.bg)
+    let x = 1u64
+    if cols >= 100 {
+        let mark = icon(t, 0xF05F6)
+        x += put(mut g, x, 0, cols, mark, strong(t.bad, t.bg))
+        let letters = ["v", "i", "t", "a", "l", "s"]
+        for i in 0..letters.len() {
+            let _ = put(mut g, x, 0, 1, letters[i], strong(mix(t.bad, t.accent2, i, 5), t.bg))
+            x += 1
+        }
+        x += 3
+    }
+    a.tabs.clear()
+    let full = 0u64
+    for i in 0..TAB_COUNT { full += width(tab_name(i)) + 5 }
+    let long = x + full < cols
+    for i in 0..TAB_COUNT {
+        let mark = icon(t, tab_icon(i))
+        let number = "${i + 1}"
+        let name = if long || i == a.tab { tab_name(i) } else { "" }
+        let start = x
+        if i == a.tab {
+            if x + width(name) + 6 > cols { break }
+            x += pill(mut g, t, x, 0, cols - x, "${mark}${name}", t.accent, t.bg)
+        } else {
+            let w = width(number) + width(mark) + width(name) + 2
+            if x + w > cols { break }
+            x += put(mut g, x, 0, cols - x, number, ink(mix(t.dim, t.bg, 1, 4), t.bg)) + 1
+            x += put(mut g, x, 0, cols - x, mark, ink(mix(t.dim, t.accent, 1, 2), t.bg))
+            x += put(mut g, x, 0, cols - x, name, ink(t.text, t.bg))
+        }
+        a.tabs.push(box_at(start, 0, std.num.max(x - start, 1), 1))
+        x += 2
+    }
+    let up = duration(a.data.uptime)
+    let every = seconds(a.interval_ms)
+    let long_right = "${a.data.host} · every ${every} · up ${up} "
+    let right = if a.paused {
+        "PAUSED  ${a.data.host} "
+    } else if cols > x + width(long_right) {
+        long_right
+    } else {
+        "every ${every} "
+    }
+    if cols > x + width(right) {
+        put_right(mut g, x, cols, 0, right, ink(if a.paused { t.warn } else { t.dim }, t.bg))
+    }
+}
+
+/// The keys worth showing for what is on screen.
+priv fn hints(a: App) -> Vec<(str, str)> {
+    if a.typing { return [("enter", "keep filter"), ("esc", "clear")] }
+    if a.tab == TAB_PROC {
+        return [("↑↓", "select"), ("s", "sort"), ("/", "filter"), ("x", "terminate"), ("K", "kill"), ("?", "help"), ("q", "quit")]
+    }
+    if a.tab == TAB_SPACE {
+        if a.scanning { return [("esc", "stop scan"), ("q", "quit")] }
+        return [("→", "open"), ("←", "back"), ("v", "view"), ("d", "trash"), ("r", "rescan"), ("~", "home"), ("/", "root"), ("?", "help"), ("q", "quit")]
+    }
+    [("1-8", "panels"), ("tab", "next"), ("space", "pause"), ("+/-", "speed"), ("T", "themes"), ("b", "transparency"), ("?", "help"), ("q", "quit")]
+}
+
+priv fn paint_footer(mut g: terminal.Grid, a: App, t: Theme, cols: u64, row: u64) {
+    fill(mut g, box_at(0, row, cols, 1), t.bg)
+    if a.status.len() > 0 {
+        let _ = put(mut g, 1, row, if cols > 2 { cols - 2 } else { 0 }, a.status, strong(t.warn, t.bg))
+        return
+    }
+    let x = 1u64
+    for hint in hints(a) {
+        let key = " ${hint.0} "
+        if x + width(key) + width(hint.1) + 1 > cols { break }
+        x += put(mut g, x, row, cols - x, key, strong(t.title, t.track))
+        x += put(mut g, x, row, cols - x, " ${hint.1}", ink(t.dim, t.bg)) + 2
+    }
+}
+
+priv fn dialog(mut g: terminal.Grid, t: Theme, cols: u64, rows: u64, w: u64, h: u64, title: str, accent: u32) -> Rect {
+    let ww = std.num.min(w, cols)
+    let hh = std.num.min(h, rows)
+    card(mut g, t, box_at((cols - ww) / 2, (rows - hh) / 2, ww, hh), 0, title, "", accent)
+}
+
+priv fn paint_help(mut g: terminal.Grid, t: Theme, cols: u64, rows: u64) {
+    let r = dialog(mut g, t, cols, rows, 66, 23, "keys", t.accent)
+    let keys: Vec<(str, str)> = [
+        ("1 - 8", "open a panel (or click its name)"),
+        ("tab / shift-tab", "next / previous panel"),
+        ("space", "pause"),
+        ("+ / -", "refresh faster / slower"),
+        ("t / T", "next theme / theme list"),
+        ("b / i", "transparency / icons"),
+        ("↑ ↓ pgup pgdn", "move (mouse wheel works too)"),
+        ("s / click title", "processes: sort, again to reverse"),
+        ("/", "processes: filter · space: scan /"),
+        ("x / K", "processes: terminate / kill"),
+        ("enter or →", "space: open folder"),
+        ("backspace or ←", "space: go up"),
+        ("v", "space: tree, largest, types, cleanup"),
+        ("d", "space: move to trash"),
+        ("r", "space: rescan"),
+        ("~", "space: scan home"),
+        ("q / ctrl-c", "quit"),
+    ]
+    for i in 0..keys.len() {
+        if i >= r.h { break }
+        let _ = put(mut g, r.x, r.y + i, 18, keys[i].0, strong(t.accent2, t.panel))
+        if r.w > 19 {
+            let _ = put(mut g, r.x + 19, r.y + i, r.w - 19, keys[i].1, ink(t.text, t.panel))
+        }
+    }
+}
+
+priv fn paint_confirm(mut g: terminal.Grid, a: App, t: Theme, cols: u64, rows: u64) {
+    let title = ""
+    let first = ""
+    let second = ""
+    match a.confirm {
+        .None => return,
+        .Signal { pid, name, signal } => {
+            title = if signal == 9 { "kill process" } else { "terminate process" }
+            first = "${name}  (pid ${pid})"
+            second = if signal == 9 { "SIGKILL: it cannot save or clean up." } else { "SIGTERM asks it to exit." }
+        }
+        .Trash { node: _, path, size } => {
+            title = "move to trash"
+            first = path.clone()
+            let h = human(size)
+            second = "${h}. Restore it from the trash; space frees when emptied."
+        }
+    }
+    let r = dialog(mut g, t, cols, rows, std.num.max(std.num.min(width(first) + 6, 90), 70), 7, title, t.bad)
+    let _ = put(mut g, r.x, r.y, r.w, first, strong(t.title, t.panel))
+    let _ = put(mut g, r.x, r.y + 1, r.w, second, ink(t.text, t.panel))
+    let _ = put(mut g, r.x, r.y + 3, r.w, "y confirm    any other key cancels", ink(t.warn, t.panel))
+}
+
+/// Every theme by name with its colours, previewed live behind the list.
+priv fn paint_picker(mut g: terminal.Grid, a: App, t: Theme, cols: u64, rows: u64) {
+    let h = std.num.min(THEME_COUNT + 4, rows)
+    let w = std.num.min(48, cols)
+    // Off to the right, so the screen being previewed stays visible.
+    let x = if cols > w + 2 { cols - w - 2 } else { 0 }
+    let r = card(mut g, t, box_at(x, (rows - h) / 2, w, h), 0xF03D8, "themes", "↑↓ enter esc", t.accent)
+    if r.h == 0 { return }
+    let page = if r.h > 2 { r.h - 2 } else { r.h }
+    let top = if a.theme >= page { a.theme + 1 - page } else { 0 }
+    for line in 0..page {
+        let i = top + line
+        if i >= THEME_COUNT { break }
+        let y = r.y + 1 + line
+        if y >= r.y + r.h { break }
+        let bg = if i == a.theme { t.select } else { t.panel }
+        fill(mut g, box_at(r.x - 1, y, r.w + 2, 1), bg)
+        let name = theme_name(i)
+        let _ = put(mut g, r.x + 1, y, r.w - 14, name, if i == a.theme { strong(t.title, bg) } else { ink(t.text, bg) })
+        let sample = theme_at(i)
+        let colors = [sample.accent, sample.accent2, sample.teal, sample.good, sample.warn, sample.bad]
+        for c in 0..6u64 {
+            dot(mut g, r.x + r.w - 12 + c * 2, y, 0x2588, ink(colors[c], sample.bg))
+            dot(mut g, r.x + r.w - 11 + c * 2, y, 0x2588, ink(colors[c], sample.bg))
+        }
+    }
+}
+
+/// Gives every background cell back to the terminal, so its own transparency shows.
+priv fn see_through(mut g: terminal.Grid, t: Theme, cols: u64, rows: u64) {
+    let canvas = terminal.hex_color(t.bg)
+    let panel = terminal.hex_color(t.panel)
+    for row in 0..rows {
+        for col in 0..cols {
+            let style = terminal.cell_style(g, col, row)
+            if style.bg != canvas && style.bg != panel { continue }
+            let text = terminal.cell_text(g, col, row)
+            if text.len() == 0 { continue }
+            terminal.put_grapheme(mut g, col, row, text, terminal.style_full(style.fg, terminal.Color.Default, style.attr))
+        }
+    }
+}
+
+/// Draws one whole frame into `g`.
+pub fn paint(mut g: terminal.Grid, mut a: App, cols: u64, rows: u64) {
+    let t = theme_at(a.theme)
+    t.icons = !a.plain
+    t.aspect = a.aspect
+    fill(mut g, box_at(0, 0, cols, rows), t.bg)
+    if cols < 60 || rows < 16 {
+        let _ = put(mut g, 0, 0, cols, "vitals needs 60x16", strong(t.warn, t.bg))
+        let _ = put(mut g, 0, 1, cols, "resize, or q to quit", ink(t.text, t.bg))
+        return
+    }
+    paint_header(mut g, mut a, t, cols)
+    a.headers.clear()
+    let body = box_at(0, 1, cols, rows - 2)
+    match a.tab {
+        0 => paint_dashboard(mut g, mut a, t, body),
+        1 => paint_cpu(mut g, a, t, body),
+        2 => paint_memory(mut g, a, t, body),
+        3 => paint_disks(mut g, a, t, body),
+        4 => paint_space(mut g, mut a, t, body),
+        5 => paint_network(mut g, a, t, body),
+        6 => paint_processes(mut g, mut a, t, body),
+        _ => paint_sensors(mut g, a, t, body),
+    }
+    paint_footer(mut g, a, t, cols, rows - 1)
+    if a.help { paint_help(mut g, t, cols, rows) }
+    if a.picking { paint_picker(mut g, a, t, cols, rows) }
+    paint_confirm(mut g, a, t, cols, rows)
+    if a.glass { see_through(mut g, t, cols, rows) }
+}

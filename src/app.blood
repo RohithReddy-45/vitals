@@ -1,0 +1,310 @@
+/// Everything the screen is drawn from.
+namespace vitals
+
+pub const TAB_DASH: u64 = 0
+pub const TAB_CPU: u64 = 1
+pub const TAB_MEM: u64 = 2
+pub const TAB_DISK: u64 = 3
+pub const TAB_SPACE: u64 = 4
+pub const TAB_NET: u64 = 5
+pub const TAB_PROC: u64 = 6
+pub const TAB_SENSORS: u64 = 7
+pub const TAB_COUNT: u64 = 8
+
+pub const SPACE_TREE: u64 = 0
+pub const SPACE_LARGEST: u64 = 1
+pub const SPACE_TYPES: u64 = 2
+pub const SPACE_CLEANUP: u64 = 3
+
+pub const HISTORY: u64 = 600
+
+pub fn tab_name(i: u64) -> str {
+    match i {
+        0 => "Dashboard",
+        1 => "CPU",
+        2 => "Memory",
+        3 => "Disks",
+        4 => "Space",
+        5 => "Network",
+        6 => "Processes",
+        _ => "Sensors",
+    }
+}
+
+pub struct History {
+    cpu: Vec<Vec<u64>> = []
+    mem: Vec<u64> = []
+    swap: Vec<u64> = []
+    rx: Vec<u64> = []
+    tx: Vec<u64> = []
+    read: Vec<u64> = []
+    write: Vec<u64> = []
+    temp: Vec<u64> = []
+}
+
+/// A pending action waiting for `y`.
+pub enum Confirm {
+    None,
+    Signal { pid: u64, name: str, signal: i32 },
+    Trash { node: u64, path: str, size: u64 },
+}
+
+/// What the event loop must do for the app.
+pub enum Command {
+    None,
+    Quit,
+    Scan { root: str },
+    CancelScan,
+    Signal { pid: u64, signal: i32 },
+    Trash { node: u64, path: str },
+}
+
+pub struct Scroll {
+    selected: u64 = 0
+    offset: u64 = 0
+    /// Rows visible at the last paint.
+    page: u64 = 10
+}
+
+/// Keeps the selection inside `count` rows and the viewport around it.
+pub fn Scroll.fit(mut s: Scroll, count: u64, page: u64) {
+    s.page = page
+    if count == 0 || page == 0 {
+        s.selected = 0
+        s.offset = 0
+        return
+    }
+    if s.selected >= count { s.selected = count - 1 }
+    if s.selected < s.offset { s.offset = s.selected }
+    if s.selected >= s.offset + page { s.offset = s.selected + 1 - page }
+    if count <= page { s.offset = 0 } else if s.offset > count - page { s.offset = count - page }
+}
+
+pub struct App {
+    tab: u64 = 0
+    theme: u64 = 0
+    paused: bool = false
+    help: bool = false
+    /// The terminal's cell shape, as in `Theme.aspect`.
+    aspect: u64 = 200
+    /// The theme list is open; `before` is restored if it is cancelled.
+    picking: bool = false
+    before: u64 = 0
+    /// Leave backgrounds to the terminal, so its transparency shows.
+    glass: bool = false
+    /// No Nerd Font icons.
+    plain: bool = false
+    interval_ms: u64 = 2000
+    data: Sample = Sample {}
+    hist: History = History {}
+    status: str = ""
+    frame: u64 = 0
+
+    /// Indices into `data.procs` after filtering and sorting.
+    order: Vec<u64> = []
+    procs: Scroll = Scroll {}
+    sort: u64 = 0
+    reverse: bool = false
+    /// Clickable column titles and the column each one sorts by, as last painted.
+    headers: Vec<(Rect, u64)> = []
+    filter: str = ""
+    typing: bool = false
+    /// The highlighted process, so it stays selected as the list re-sorts.
+    picked: u64 = 0
+
+    tree: Tree = Tree {}
+    has_tree: bool = false
+    scanning: bool = false
+    scan_root: str = ""
+    home: str = "/"
+    /// The top of the system disk.
+    root: str = "/"
+    at: u64 = 0
+    space_view: u64 = 0
+    rows: Vec<u64> = []
+    space: Scroll = Scroll {}
+    scanned_files: u64 = 0
+    scanned_bytes: u64 = 0
+
+    confirm: Confirm = Confirm.None
+    /// Where each tab label was painted, for mouse clicks.
+    tabs: Vec<Rect> = []
+    views: Vec<Rect> = []
+    list_area: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
+}
+
+pub fn sort_name(sort: u64) -> str {
+    match sort {
+        0 => "CPU",
+        1 => "memory",
+        2 => "PID",
+        _ => "name",
+    }
+}
+
+/// The refresh intervals `+` and `-` step through, fastest first.
+pub const SPEEDS: [u64; 6] = [500, 1000, 2000, 3000, 5000, 10000]
+
+/// The step before or after `now`, staying inside the list.
+pub fn next_speed(now: u64, faster: bool) -> u64 {
+    let at = 0u64
+    for i in 0..6u64 {
+        if SPEEDS[i] <= now { at = i }
+    }
+    if faster {
+        SPEEDS[if at > 0 { at - 1 } else { 0 }]
+    } else {
+        SPEEDS[std.num.min(at + 1, 5)]
+    }
+}
+
+/// How far, in permille, a process's CPU must move before its row does.
+pub const RANK_SLACK: u64 = 20
+
+/// Busiest first, without idle rows trading places: whole percents of CPU, then memory in
+/// 64 MiB steps, then age.
+pub fn cpu_key(p: Proc) -> u64 {
+    (p.rank / 10) * 1_000_000_000_000 + (p.rss / 67_108_864) * 100_000_000 + (99_999_999 - std.num.min(p.pid, 99_999_999))
+}
+
+/// The `candidates` (indices into `procs`) in the order of column `sort`: 0 CPU, 1 memory, 2 PID,
+/// 3 name. CPU and memory start with the biggest, PID and name with the smallest.
+pub fn sorted(procs: Vec<Proc>, candidates: Vec<u64>, sort: u64, reverse: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if sort == 3 {
+        let named: Vec<(str, u64)> = []
+        for i in candidates { named.push((lower(procs[i].name), i)) }
+        named.sort_by { x, y => x.0.cmp(y.0) }
+        for pair in named { out.push(pair.1) }
+    } else {
+        let keyed: Vec<(u64, u64)> = []
+        for i in candidates {
+            let key = match sort {
+                0 => cpu_key(procs[i]),
+                1 => procs[i].rss,
+                _ => std.u64.MAX - procs[i].pid,
+            }
+            keyed.push((key, i))
+        }
+        keyed.sort_by { x, y => y.0.cmp(x.0) }
+        for pair in keyed { out.push(pair.1) }
+    }
+    if reverse { out.reverse() }
+    out
+}
+
+/// Sorts by `column`; asking for the column already in use turns it round.
+pub fn App.sort_by_column(mut a: App, column: u64) {
+    a.reverse = a.sort == column && !a.reverse
+    a.sort = column
+    a.picked = 0
+    a.procs = Scroll {}
+    a.reorder()
+}
+
+/// Rebuilds the filtered, sorted process list and follows the highlighted process.
+pub fn App.reorder(mut a: App) {
+    let needle = lower(a.filter)
+    let matching: Vec<u64> = []
+    for i in 0..a.data.procs.len() {
+        if needle.len() > 0 {
+            let p_cmd = lower(a.data.procs[i].cmd)
+            let p_name = lower(a.data.procs[i].name)
+            let p_user = lower(a.data.procs[i].user)
+            let pid = "${a.data.procs[i].pid}"
+            if !p_cmd.contains(needle) && !p_name.contains(needle) && !p_user.contains(needle) && pid != needle { continue }
+        }
+        matching.push(i)
+    }
+    a.order = sorted(a.data.procs, matching, a.sort, a.reverse)
+    if a.picked != 0 {
+        for row in 0..a.order.len() {
+            if a.data.procs[a.order[row]].pid == a.picked { a.procs.selected = row }
+        }
+    }
+}
+
+priv fn push_capped(mut v: Vec<u64>, x: u64) {
+    v.push(x)
+    if v.len() > HISTORY {
+        let _ = v.remove(0) ?? 0
+    }
+}
+
+/// Takes a fresh sample into the app and extends every history.
+pub fn App.absorb(mut a: App, move s: Sample) {
+    while a.hist.cpu.len() < s.usage.len() { a.hist.cpu.push(Vec.new<u64>()) }
+    // Each process shows the mean of this reading and what it showed last, so one busy
+    // instant does not throw the list around, and keeps its place until it really changes.
+    let steady = a.hist.mem.len() > 0
+    let shown: Map<u64, (u64, u64)> = Map.new()
+    for p in a.data.procs { shown.insert(p.pid, (p.cpu, p.rank)) }
+    for i in 0..s.procs.len() {
+        let rank = s.procs[i].cpu
+        if steady && shown.lookup(s.procs[i].pid) is .Some(last) {
+            s.procs[i].cpu = (s.procs[i].cpu + last.0) / 2
+            let now = s.procs[i].cpu
+            let moved = if now > last.1 { now - last.1 } else { last.1 - now }
+            rank = if moved > RANK_SLACK { now } else { last.1 }
+        }
+        s.procs[i].rank = rank
+    }
+    // The first sample has no predecessor, so it carries no rates worth plotting.
+    if a.data.at_ns != 0 {
+        for i in 0..s.usage.len() { push_capped(mut a.hist.cpu[i], s.usage[i]) }
+        push_capped(mut a.hist.mem, ratio(s.mem.total - std.num.min(s.mem.available, s.mem.total), s.mem.total))
+        push_capped(mut a.hist.swap, ratio(s.mem.swap_total - std.num.min(s.mem.swap_free, s.mem.swap_total), s.mem.swap_total))
+        let rx = 0u64
+        let tx = 0u64
+        for n in s.nets {
+            rx += n.rx_rate
+            tx += n.tx_rate
+        }
+        push_capped(mut a.hist.rx, rx)
+        push_capped(mut a.hist.tx, tx)
+        let read = 0u64
+        let write = 0u64
+        for d in s.disks {
+            read += d.read_rate
+            write += d.write_rate
+        }
+        push_capped(mut a.hist.read, read)
+        push_capped(mut a.hist.write, write)
+        push_capped(mut a.hist.temp, hottest(s.sensors))
+    }
+    a.data = s
+    a.reorder()
+}
+
+pub fn hottest(sensors: Vec<Sensor>) -> u64 {
+    let best = 0u64
+    for s in sensors {
+        if !s.fan && s.value < 150 { best = std.num.max(best, s.value) }
+    }
+    best
+}
+
+/// Rebuilds the rows of the current Space view.
+pub fn App.refresh_space(mut a: App) {
+    a.rows = if !a.has_tree {
+        []
+    } else if a.space_view == SPACE_TREE {
+        children(a.tree, a.at)
+    } else if a.space_view == SPACE_LARGEST {
+        a.tree.largest.clone()
+    } else if a.space_view == SPACE_CLEANUP {
+        a.tree.cleanup.clone()
+    } else {
+        []
+    }
+}
+
+pub fn App.adopt_tree(mut a: App, move t: Tree) {
+    a.scan_root = t.root.clone()
+    a.tree = t
+    a.has_tree = true
+    a.scanning = false
+    a.at = 0
+    a.space = Scroll {}
+    a.refresh_space()
+}

@@ -1,0 +1,190 @@
+# vitals
+
+A system monitor and disk space explorer for the terminal. See what your machine is doing, and find
+out what is filling its disk, without leaving the shell.
+
+[![vitals: dashboard, themes and disk explorer](docs/media/vitals.webp)](docs/media/vitals-demo.mp4)
+
+[Watch the full demo](docs/media/vitals-demo.mp4) (100 seconds, recorded in a throwaway container
+with made-up files).
+
+## Features
+
+- **Dashboard** with ring gauges for CPU, memory, disk and temperature, history graphs, per-core
+  bars, network traffic and the busiest processes.
+- **Space explorer** that shows which folders and files take the room: a sorted tree beside a
+  treemap, the largest files, usage by file type, and folders that can usually be rebuilt
+  (`node_modules`, `target`, caches).
+- **Processes** you can filter, sort by clicking a column title, terminate or kill.
+- **Per-panel detail** for CPU, memory, disks, network (with listening ports) and sensors.
+- **20 themes** with a live preview, mouse support, and an optional transparent background.
+- **Light:** around 1% of one CPU core and 4 MB of memory at the default refresh.
+
+## Install
+
+vitals is written in [Blood](https://github.com/anomalyco/blood) and builds from source. You need
+Blood 0.0.23 and Clang 16 or newer.
+
+```sh
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+sh install.sh --version 0.0.23
+export PATH="$HOME/.blood/bin:$PATH"
+
+git clone https://github.com/Rohith-reddy-45/vitals
+cd vitals
+blood build vitals.main -o vitals
+install -Dm755 vitals ~/.local/bin/vitals
+```
+
+A binary built this way needs a glibc at least as new as the build machine's. For a static binary
+that runs on any Linux distribution, including NixOS and Alpine, use
+[`scripts/dist.sh`](#building-for-other-systems).
+
+## Usage
+
+```sh
+vitals                    # open the monitor
+vitals ~/Projects         # open the space explorer on a folder
+vitals --theme nord       # start with a theme (--themes lists them)
+vitals --plain            # no Nerd Font icons
+vitals --dump 5 ~         # print one panel as text and exit (panels 1-8, --size 140x40)
+vitals --help
+```
+
+A truecolor terminal with a [Nerd Font](https://www.nerdfonts.com) looks best. Without one, press
+`i` or pass `--plain`. The window must be at least 60x16, and the treemap appears from 100 columns.
+
+## Panels and keys
+
+`1` Dashboard · `2` CPU · `3` Memory · `4` Disks · `5` Space · `6` Network · `7` Processes · `8` Sensors
+
+| Key | Action |
+|---|---|
+| `tab`, `shift-tab`, or click | Switch panel |
+| `space` | Pause |
+| `+`, `-` | Refresh faster or slower (0.5 s to 10 s, default 2 s) |
+| `t`, `T` | Next theme, theme list |
+| `b` | Transparent background |
+| `i` | Icons on or off |
+| `?`, `q` | Help, quit |
+
+**Processes**
+
+| Key | Action |
+|---|---|
+| click a column title | Sort by it; click again to reverse |
+| `s` | Next sort column |
+| `/` | Filter by name, command, user or PID |
+| `x`, `K` | Terminate (SIGTERM), kill (SIGKILL) |
+
+On the dashboard, clicking the CPU or Memory card sorts the process list by it.
+
+**Space**
+
+| Key | Action |
+|---|---|
+| `enter`, `→` | Open folder |
+| `backspace`, `←` | Go up |
+| `v` | Switch between tree, largest files, file types and cleanup |
+| `r`, `~`, `/` | Rescan, scan home, scan the whole disk |
+| `esc` | Stop a scan and show what was found |
+| `d` | Move to trash |
+
+Signals and trash always ask for confirmation. Trash only accepts items inside your home folder,
+and nothing is deleted permanently, so the space frees when you empty the trash.
+
+## Themes
+
+Catppuccin (Mocha, Macchiato, Latte), Tokyo Night and Storm, Gruvbox dark and light, Dracula, Nord,
+Rosé Pine and Dawn, One Dark, Solarized dark and light, Everforest, Kanagawa, Monokai Pro, Ayu
+Mirage, GitHub Dark and Synthwave '84. Press `T` to preview them.
+
+![Theme list over the dashboard](docs/media/themes.png)
+
+## Platform support
+
+| System | State |
+|---|---|
+| Linux x86-64 | Supported. Tested on an Arch-based desktop and in Alpine, Debian, Ubuntu, Fedora, Arch, openSUSE, Rocky, Void, NixOS and BusyBox containers |
+| Linux arm64 | Builds. Not yet run |
+| macOS 15+ (Apple silicon) | Builds. Not yet run on a Mac |
+| Windows 10/11 x86-64 | Experimental. `--dump` works under Wine; the interactive screen does not work there and is untested on Windows itself |
+| Intel Macs | Not supported: Blood's standard library does not build for them |
+
+Reports from macOS and Windows are very welcome.
+
+What each system provides:
+
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Per-core CPU | yes | total only | yes |
+| Temperatures and fans | yes | no | no |
+| Disk read and write rates | yes | no | no |
+| GPU | Intel clock speed, AMD load | no | no |
+| Sizes in Space | allocated blocks | allocated blocks | file lengths |
+| Trash | `gio`, else the freedesktop trash | `trash`, else `~/.Trash` | Recycle Bin |
+
+## Configuration
+
+Theme, icons, transparency and refresh speed are remembered when you change them:
+
+```ini
+# ~/.config/vitals/config  (%APPDATA%\vitals\config on Windows)
+theme=catppuccin mocha
+icons=on
+see-through=off
+refresh=2000
+```
+
+**Transparency** stops vitals painting its own background, so a translucent terminal (kitty's
+`background_opacity`, for one) shows through. It changes nothing in an opaque terminal.
+
+To open vitals with a key:
+
+```conf
+# Hyprland
+bind = SUPER, Escape, exec, kitty --class vitals -e vitals
+```
+
+```kdl
+// niri, inside binds { }
+Mod+Escape { spawn "kitty" "--class" "vitals" "-e" "vitals"; }
+```
+
+## How sizes are counted
+
+- Space reports allocated blocks, as `du` does (file lengths on Windows). On Btrfs, shared extents
+  and compression mean this can differ from `df`.
+- Hard links count once (except on Windows), symlinks are not followed, and other filesystems are
+  skipped.
+- Past a million entries, files under 64 KiB are summed into one "smaller files" row per folder, so
+  totals stay exact and memory stays bounded.
+- Names that are not valid UTF-8 are neither listed nor counted.
+
+## Performance
+
+Measured on an 8-thread laptop with about 500 processes at the default 2 s refresh: 0.7% to 1% of
+one core and about 4 MB of memory, with a short burst at each refresh. A scanned tree stays in
+memory until you rescan, roughly 80 MB for 500,000 files.
+
+## Building for other systems
+
+From a Linux machine, with `zig` and `llvm-dlltool` installed:
+
+```sh
+scripts/dist.sh                 # everything, into dist/
+scripts/dist.sh linux-x64       # one target
+```
+
+On macOS, a downloaded binary is quarantined until you run
+`xattr -d com.apple.quarantine vitals-macos-arm64`.
+
+## Contributing
+
+Bug reports, platform testing, themes and fixes are all welcome. Start with
+[CONTRIBUTING.md](CONTRIBUTING.md); [docs/architecture.md](docs/architecture.md) explains how the
+code is laid out.
+
+## License
+
+[MIT](LICENSE)

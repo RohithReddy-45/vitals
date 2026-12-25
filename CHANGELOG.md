@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+First version.
+
+- Dashboard, CPU, Memory, Disks, Space, Network, Processes and Sensors panels.
+- Disk space explorer with treemap, largest files, file types, cleanup and move to trash.
+- Click-to-sort process list with filter, terminate and kill.
+- 20 themes, mouse support, transparency and saved preferences.
+- Linux support; experimental macOS and Windows builds.

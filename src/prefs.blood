@@ -1,0 +1,45 @@
+/// Settings remembered between runs, in a small `key=value` file.
+namespace vitals
+
+pub struct Prefs {
+    theme: u64 = 0
+    plain: bool = false
+    glass: bool = false
+    refresh: u64 = 2000
+}
+
+pub fn parse_prefs(text: str) -> Prefs {
+    let p = Prefs {}
+    for line in text.split("\n") {
+        let pair = line.split("=")
+        if pair.len() != 2 { continue }
+        let value: str = pair[1].trim().clone()
+        match pair[0].trim().clone() {
+            "theme" => { p.theme = theme_index(value) ?? 0 },
+            "icons" => { p.plain = value == "off" },
+            "see-through" => { p.glass = value == "on" },
+            "refresh" => {
+                let ms = num(value)
+                if ms >= 500 && ms <= 10000 { p.refresh = ms }
+            },
+            _ => {},
+        }
+    }
+    p
+}
+
+pub fn render_prefs(p: Prefs) -> str {
+    let name = theme_name(p.theme)
+    let icons = if p.plain { "off" } else { "on" }
+    let glass = if p.glass { "on" } else { "off" }
+    "theme=${name}\nicons=${icons}\nsee-through=${glass}\nrefresh=${p.refresh}\n"
+}
+
+pub fn App.prefs(a: App) -> Prefs { Prefs { theme: a.theme, plain: a.plain, glass: a.glass, refresh: a.interval_ms } }
+
+pub fn App.apply_prefs(mut a: App, p: Prefs) {
+    a.theme = p.theme
+    a.plain = p.plain
+    a.glass = p.glass
+    a.interval_ms = p.refresh
+}

@@ -1,0 +1,31 @@
+name: Bug report
+description: Something is wrong or looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw. Screenshots help.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Version
+      description: Output of `vitals --version`
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: System
+      placeholder: Ubuntu 24.04 x86-64, macOS 15.2, Windows 11
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Terminal, font and size
+      placeholder: kitty 0.40, JetBrainsMono Nerd Font, 150x40
+  - type: textarea
+    attributes:
+      label: Panel output
+      description: For layout or wrong-number bugs, `vitals --dump N --size WxH`. Check it for anything private first.
+      render: text

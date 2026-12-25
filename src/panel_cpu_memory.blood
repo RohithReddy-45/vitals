@@ -1,0 +1,96 @@
+namespace vitals
+
+pub fn paint_cpu(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
+    let cores = if a.data.usage.len() > 1 { a.data.usage.len() - 1 } else { 0 }
+    let top_h = std.num.max(body.h * 2 / 5, 6)
+    let total = percent(cpu_total(a))
+    let model = a.data.cpu_model.clone()
+    let top = card(mut g, t, box_at(body.x, body.y, body.w, top_h), 0xF012A, "total ${total}", model, t.accent)
+    if a.hist.cpu.len() > 0 {
+        graph(mut g, t, top, a.hist.cpu[0], 1000, t.teal, t.accent2, false)
+    }
+    if cores == 0 { return }
+
+    // One small chart per core, as many across as give each a readable width.
+    let y = body.y + top_h
+    let rest = body.h - top_h
+    let columns = std.num.max(std.num.min(body.w / 30, cores), 1)
+    // Prefer a full grid: 8 cores sit better as 4 x 2 than as 5 and 3.
+    while columns > 1 && cores % columns != 0 { columns -= 1 }
+    while columns < cores && (cores + columns - 1) / columns * 3 > rest { columns += 1 }
+    let lines = (cores + columns - 1) / columns
+    let ch = std.num.max(rest / lines, 3)
+    let cw = body.w / columns
+    for i in 0..cores {
+        let col = i % columns
+        let row = i / columns
+        if (row + 1) * ch > rest { break }
+        let v = a.data.usage[i + 1]
+        let mhz = if i < a.data.mhz.len() { a.data.mhz[i] } else { 0 }
+        let used = percent(v)
+        let w = if col + 1 == columns { body.w - col * cw } else { cw }
+        let color = series(t, i)
+        // Virtual machines and some kernels report no clock speed.
+        let clock = if mhz > 0 { "${mhz} MHz" } else { "" }
+        let r = card(mut g, t, box_at(col * cw, y + row * ch, w, ch), 0, "c${i} ${used}", clock, color)
+        if i + 1 < a.hist.cpu.len() {
+            graph(mut g, t, r, a.hist.cpu[i + 1], 1000, mix(t.panel, color, 1, 2), color, false)
+        }
+    }
+}
+
+fn memory_row(mut g: terminal.Grid, t: Theme, r: Rect, line: u64, label: str, bytes: u64, total: u64, color: u32) {
+    if line >= r.h { return }
+    let y = r.y + line
+    let _ = put(mut g, r.x, y, 12, label, ink(t.text, t.panel))
+    let p = ratio(bytes, total)
+    if r.w > 36 { meter(mut g, t, r.x + 13, y, r.w - 32, p, mix(t.panel, color, 3, 5), color, t.panel) }
+    let size = human(bytes)
+    put_right(mut g, r.x + 12, r.x + r.w - 7, y, size, strong(t.title, t.panel))
+    let share = percent(p)
+    put_right(mut g, r.x + 12, r.x + r.w, y, share, ink(color, t.panel))
+}
+
+pub fn paint_memory(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
+    let m = a.data.mem
+    let top_h = std.num.min(std.num.max(body.h / 2, 11), 14)
+    let left_w = if body.w >= 110 { body.w / 2 } else { body.w }
+    let total = human(m.total)
+    let split = card(mut g, t, box_at(0, body.y, left_w, top_h), 0xF035B, "breakdown", "${total} installed", t.accent2)
+    let used = m.total - std.num.min(m.available, m.total)
+    memory_row(mut g, t, split, 0, "used", used, m.total, t.bad)
+    memory_row(mut g, t, split, 1, "available", m.available, m.total, t.good)
+    memory_row(mut g, t, split, 2, "page cache", m.cached, m.total, t.accent)
+    memory_row(mut g, t, split, 3, "buffers", m.buffers, m.total, t.accent2)
+    memory_row(mut g, t, split, 4, "shared", m.shmem, m.total, t.warn)
+    memory_row(mut g, t, split, 5, "kernel slab", m.slab, m.total, t.teal)
+    memory_row(mut g, t, split, 6, "free", m.free, m.total, t.dim)
+    let su = m.swap_total - std.num.min(m.swap_free, m.swap_total)
+    memory_row(mut g, t, split, 8, "swap used", su, m.swap_total, t.peach)
+
+    let y = body.y + top_h
+    let rest = body.h - top_h
+    if body.w >= 110 {
+        let hist = card(mut g, t, box_at(left_w, body.y, body.w - left_w, top_h), 0xF012A, "RAM history", "", t.accent)
+        graph(mut g, t, hist, a.hist.mem, 1000, t.accent, t.accent2, false)
+    }
+    if rest < 4 { return }
+    let r = card(mut g, t, box_at(0, y, body.w, rest), 0xF0493, "largest in memory", "resident size", t.peach)
+    let keyed: Vec<(u64, u64)> = []
+    for i in 0..a.data.procs.len() { keyed.push((a.data.procs[i].rss, i)) }
+    keyed.sort_by { x, z => z.0.cmp(x.0) }
+    let biggest = if keyed.len() > 0 { keyed[0].0 } else { 0 }
+    for n in 0..std.num.min(keyed.len(), r.h) {
+        let i = keyed[n].1
+        let line = r.y + n
+        let mark = icon(t, process_icon(a.data.procs[i].name, a.data.procs[i].rss))
+        let used_w = put(mut g, r.x, line, 2, mark, ink(series(t, i), t.panel))
+        let _ = put(mut g, r.x + used_w, line, 22, a.data.procs[i].name, strong(t.title, t.panel))
+        if r.w > 56 {
+            meter(mut g, t, r.x + 26, line, r.w - 52, ratio(keyed[n].0, biggest), t.accent, t.accent2, t.panel)
+        }
+        let size = human(keyed[n].0)
+        put_right(mut g, r.x + 25, r.x + r.w - 12, line, size, strong(t.title, t.panel))
+        put_right(mut g, r.x + 25, r.x + r.w, line, "pid ${a.data.procs[i].pid}", ink(t.dim, t.panel))
+    }
+}

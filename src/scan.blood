@@ -1,0 +1,445 @@
+/// The disk usage scanner. Nodes are stored breadth first, so the children of a directory are
+/// contiguous and always come after it.
+namespace vitals
+
+pub struct Node {
+    name: str
+    parent: u64 = 0
+    first: u64 = 0
+    count: u64 = 0
+    size: u64 = 0
+    files: u64 = 0
+    dir: bool = false
+    /// Not listed: another filesystem, or permission denied.
+    skipped: bool = false
+    gone: bool = false
+    /// Stands for several small files; it has no path of its own.
+    folded: bool = false
+}
+
+pub struct Kind {
+    name: str
+    size: u64 = 0
+    files: u64 = 0
+}
+
+pub struct Tree {
+    root: str = ""
+    nodes: Vec<Node> = []
+    largest: Vec<u64> = []
+    cleanup: Vec<u64> = []
+    kinds: Vec<Kind> = []
+    errors: u64 = 0
+    mounts: u64 = 0
+    millis: u64 = 0
+    truncated: bool = false
+}
+
+/// Counters the scanning task publishes and the UI reads.
+pub struct Progress {
+    files: std.sync.Atomic<u64>
+    bytes: std.sync.Atomic<u64>
+    cancel: std.sync.Atomic<bool>
+    quit: std.sync.Atomic<bool>
+}
+
+pub fn Progress.new() -> Progress {
+    Progress {
+        files: std.sync.Atomic.new(0u64),
+        bytes: std.sync.Atomic.new(0u64),
+        cancel: std.sync.Atomic.new(false),
+        quit: std.sync.Atomic.new(false),
+    }
+}
+
+pub const NODE_LIMIT: u64 = 8_000_000
+/// Past this many nodes, small files are summed into one row per directory.
+pub const FOLD_AFTER: u64 = 1_000_000
+pub const SMALL_FILE: u64 = 65536
+pub const LARGEST_KEPT: u64 = 200
+
+@derive(Copy)
+pub struct Mount {
+    at: u64
+}
+
+pub struct MountPoint {
+    dir: str
+    source: str
+}
+
+/// `/proc/self/mounts`, with its octal escapes for spaces and tabs decoded.
+pub fn parse_mounts(text: str) -> Vec<MountPoint> {
+    let out: Vec<MountPoint> = []
+    for line in text.split("\n") {
+        let w = words(line)
+        if w.len() < 3 { continue }
+        let dir = w[1].replace("\\040", " ").replace("\\011", "\t")
+        out.push(MountPoint { dir, source: w[0].clone() })
+    }
+    out
+}
+
+fn within(path: str, dir: str) -> bool {
+    if dir == "/" || path == dir { return true }
+    path.starts_with(dir) && path.len() > dir.len() && path.byte(dir.len()) == '/'
+}
+
+/// The device behind the filesystem that holds `path`.
+pub fn source_of(mounts: Vec<MountPoint>, path: str) -> str {
+    let best = 0u64
+    let source = ""
+    for m in mounts {
+        if within(path, m.dir) && m.dir.len() >= best {
+            best = m.dir.len()
+            source = m.source.clone()
+        }
+    }
+    source
+}
+
+/// Whether `path` is where a different filesystem begins. Btrfs subvolumes of one device count
+/// as the same filesystem.
+pub fn crosses(mounts: Vec<MountPoint>, path: str, home: str) -> bool {
+    let found = false
+    let source = ""
+    for m in mounts {
+        if m.dir == path {
+            found = true
+            source = m.source.clone()
+        }
+    }
+    found && (source != home || !source.starts_with("/"))
+}
+
+pub fn path_of(t: Tree, at: u64) -> str {
+    if at == 0 { return t.root.clone() }
+    let parts: Vec<str> = []
+    let i = at
+    while i != 0 {
+        parts.push(t.nodes[i].name.clone())
+        i = t.nodes[i].parent
+    }
+    // A root that already ends in a slash (`/`, `C:/`) must not gain a second one.
+    let out = if t.root.ends_with("/") { t.root[0..t.root.len() - 1].clone() } else { t.root.clone() }
+    while parts.len() > 0 {
+        out.push("/")
+        out.push(parts[parts.len() - 1])
+        parts.truncate(parts.len() - 1)
+    }
+    out
+}
+
+pub fn kind_of(name: str) -> u64 {
+    let base = name.clone()
+    let dot = 0u64
+    let has = false
+    for i in 0..base.len() {
+        if base.byte(i) == '.' {
+            dot = i
+            has = true
+        }
+    }
+    if !has || dot == 0 || base.len() - dot > 9 { return 7 }
+    let ext = lower(base[dot + 1..base.len()])
+    match ext {
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" => 0,
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "raw" | "svg" | "psd" => 1,
+        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "opus" => 2,
+        "zip" | "tar" | "gz" | "xz" | "zst" | "bz2" | "7z" | "rar" | "iso" | "img" | "qcow2" | "deb" | "rpm" | "apk" => 3,
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "md" | "txt" | "epub" => 4,
+        "js" | "ts" | "tsx" | "jsx" | "py" | "rs" | "go" | "c" | "cpp" | "h" | "java" | "kt" | "swift" | "blood" | "json" | "yaml" | "toml" | "html" | "css" => 5,
+        "so" | "a" | "o" | "bin" | "exe" | "dll" | "wasm" | "rlib" | "rmeta" | "node" | "pack" | "idx" | "db" | "sqlite" | "jar" | "dex" | "class" | "pyc" | "dat" => 6,
+        _ => 7,
+    }
+}
+
+fn kind_names() -> Vec<str> {
+    ["Video", "Images", "Audio", "Archives & disk images", "Documents", "Source & config", "Binaries & data", "Other"]
+}
+
+/// Directory names whose contents can normally be rebuilt or downloaded again.
+pub fn is_rebuildable(name: str) -> bool {
+    match name {
+        "node_modules" | ".cache" | "target" | "__pycache__" | ".next" | ".turbo" | ".gradle" | ".venv" | "venv"
+            | "DerivedData" | ".pytest_cache" | ".mypy_cache" | "_cacache" => true,
+        _ => false,
+    }
+}
+
+priv fn keep_largest(mut t: Tree, at: u64) {
+    let size = t.nodes[at].size
+    let n = t.largest.len()
+    if n == LARGEST_KEPT && t.nodes[t.largest[n - 1]].size >= size { return }
+    let lo = 0u64
+    let hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if t.nodes[t.largest[mid]].size >= size { lo = mid + 1 } else { hi = mid }
+    }
+    t.largest.push(at)
+    let i = t.largest.len() - 1
+    while i > lo {
+        let prev = t.largest[i - 1]
+        t.largest[i] = prev
+        i -= 1
+    }
+    t.largest[lo] = at
+    if t.largest.len() > LARGEST_KEPT { t.largest.truncate(LARGEST_KEPT) }
+}
+
+/// Lists one directory into `t`, appending its children to the end of `t.nodes`.
+/// Allocated bytes, and a `device:inode` key when other names may share them.
+priv fn measure(dir: std.os.DirFd, name: str, is_dir: bool) -> Option<(u64, str)> needs { std.os.Libc } {
+    match (try std.os.DirFd.fstatat(dir, name, std.os.AT_SYMLINK_NOFOLLOW)) {
+        .Ok(meta) => {
+            let shared = ""
+            if !is_dir && std.sys.stat_nlink(meta) > 1 {
+                let dev = std.sys.stat_dev(meta)
+                let ino = std.sys.stat_ino(meta)
+                shared = "${dev}:${ino}"
+            }
+            .Some((std.sys.stat_blocks(meta).to_u64() * 512, shared))
+        }
+        .Err(_) => .None,
+    }
+}
+
+priv fn scan_dir(
+    mut t: Tree, at: u64, path: str, mounts: Vec<MountPoint>, home: str, mut links: Set<str>, prog: Progress, fold_after: u64,
+) needs { std.sys.Fs, std.os.Libc } {
+    let entries = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { .. } => {
+            t.errors += 1
+            t.nodes[at].skipped = true
+            return
+        }
+    }
+    if std.os.target() is .Windows {
+        fill_dir(mut t, at, path, entries, mounts, home, mut links, prog, fold_after)
+    } else {
+        try {
+            let dir = std.os.DirFd.open_dir(path)?
+            defer std.os.DirFd.close_quiet(move dir)
+            fill_dir_at(mut t, at, path, dir, entries, mounts, home, mut links, prog, fold_after)
+        } catch {
+            std.os.Errno { .. } => {
+                t.errors += 1
+                t.nodes[at].skipped = true
+            }
+        }
+    }
+}
+
+/// The POSIX walk: real block usage, with hard links counted once.
+priv fn fill_dir_at(
+    mut t: Tree, at: u64, path: str, dir: std.os.DirFd, entries: Vec<std.sys.DirEntry>, mounts: Vec<MountPoint>, home: str,
+    mut links: Set<str>, prog: Progress, fold_after: u64,
+) needs { std.os.Libc } {
+    t.nodes[at].first = t.nodes.len()
+    let small = Small {}
+    for e in entries {
+        if t.nodes.len() >= NODE_LIMIT {
+            t.truncated = true
+            break
+        }
+        let is_dir = e.kind is .Dir
+        if measure(dir, e.name, is_dir) is .Some(found) {
+            let size = found.0
+            if found.1.len() > 0 && !links.insert(found.1.clone()) { size = 0 }
+            add_entry(mut t, at, path, e, size, mounts, home, prog, fold_after, mut small)
+        } else {
+            t.errors += 1
+        }
+    }
+    close_small(mut t, at, small)
+}
+
+/// The portable walk, used on Windows: file lengths rather than allocated blocks.
+priv fn fill_dir(
+    mut t: Tree, at: u64, path: str, entries: Vec<std.sys.DirEntry>, mounts: Vec<MountPoint>, home: str,
+    mut links: Set<str>, prog: Progress, fold_after: u64,
+) needs { std.sys.Fs } {
+    t.nodes[at].first = t.nodes.len()
+    let small = Small {}
+    for e in entries {
+        if t.nodes.len() >= NODE_LIMIT {
+            t.truncated = true
+            break
+        }
+        let sep = if path.ends_with("/") { "" } else { "/" }
+        match (try std.sys.Fs.lstat("${path}${sep}${e.name}")) {
+            .Ok(st) => {
+                let size = if e.kind is .File { st.len } else { 0 }
+                add_entry(mut t, at, path, e, size, mounts, home, prog, fold_after, mut small)
+            }
+            .Err(_) => { t.errors += 1 }
+        }
+    }
+    close_small(mut t, at, small)
+}
+
+/// Small files waiting to be summed into one row.
+priv struct Small {
+    size: u64 = 0
+    files: u64 = 0
+}
+
+priv fn add_entry(
+    mut t: Tree, at: u64, path: str, e: std.sys.DirEntry, allocated: u64, mounts: Vec<MountPoint>, home: str,
+    prog: Progress, fold_after: u64, mut small: Small,
+) {
+    let is_dir = e.kind is .Dir
+    let size = allocated
+    let skipped = false
+    if is_dir {
+        let sep = if path.ends_with("/") { "" } else { "/" }
+        let child = "${path}${sep}${e.name}"
+        if crosses(mounts, child, home) {
+            skipped = true
+            size = 0
+            t.mounts += 1
+        }
+    }
+    if !is_dir && size < SMALL_FILE && t.nodes.len() >= fold_after {
+        small.size += size
+        small.files += 1
+    } else {
+        t.nodes.push(Node { name: e.name.clone(), parent: at, size, files: if is_dir { 0 } else { 1 }, dir: is_dir, skipped })
+        t.nodes[at].count += 1
+    }
+    if !is_dir {
+        let _ = prog.files.fetch_add(1, std.sync.Ordering.Relaxed)
+        let _ = prog.bytes.fetch_add(size, std.sync.Ordering.Relaxed)
+        if e.kind is .File {
+            let k = kind_of(e.name)
+            t.kinds[k].size += size
+            t.kinds[k].files += 1
+        }
+    }
+}
+
+priv fn close_small(mut t: Tree, at: u64, small: Small) {
+    if small.files == 0 { return }
+    let name = "(${small.files} smaller files)"
+    t.nodes.push(Node { name, parent: at, size: small.size, files: small.files, folded: true })
+    t.nodes[at].count += 1
+}
+
+/// The mount table in the shape `parse_mounts` reads. macOS prints `dev on /path (type, ...)`.
+pub fn parse_mount_command(text: str) -> Vec<MountPoint> {
+    let out: Vec<MountPoint> = []
+    for line in text.split("\n") {
+        let halves = line.split(" on ")
+        if halves.len() < 2 { continue }
+        let dir = halves[1].split(" (")[0].clone()
+        out.push(MountPoint { dir, source: halves[0].clone() })
+    }
+    out
+}
+
+fn mount_table() -> Vec<MountPoint> needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows { return [] }
+    if std.os.target() is .MacOs { return parse_mount_command(output_of("mount", [])) }
+    parse_mounts(std.sys.Fs.read_text("/proc/self/mounts") ?? "")
+}
+
+/// Walks `root`, returning allocated sizes (not apparent file lengths).
+pub fn scan(root: str, prog: Progress) -> Tree needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    scan_folding(root, prog, FOLD_AFTER)
+}
+
+pub fn scan_folding(root: str, prog: Progress, fold_after: u64) -> Tree needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let started = std.perf.now_ns()
+    let t = Tree { root: root.clone() }
+    for name in kind_names() { t.kinds.push(Kind { name: name.clone() }) }
+    t.nodes.push(Node { name: root.clone(), dir: true })
+    let mounts = mount_table()
+    let home = source_of(mounts, root)
+    let links: Set<str> = Set.new()
+
+    let at = 0u64
+    while at < t.nodes.len() {
+        if prog.cancel.load(std.sync.Ordering.Relaxed) {
+            t.truncated = true
+            break
+        }
+        if t.nodes[at].dir && !t.nodes[at].skipped {
+            let path = path_of(t, at)
+            scan_dir(mut t, at, path, mounts, home, mut links, prog, fold_after)
+        }
+        at += 1
+    }
+
+    // Children follow parents, so one backward pass totals every directory.
+    let i = t.nodes.len() - 1
+    while i > 0 {
+        let parent = t.nodes[i].parent
+        let size = t.nodes[i].size
+        let files = t.nodes[i].files
+        t.nodes[parent].size += size
+        t.nodes[parent].files += files
+        i -= 1
+    }
+
+    // A rebuildable directory inside another one is already counted by the outer one.
+    let covered: Vec<bool> = Vec.filled(t.nodes.len(), false)
+    for j in 1..t.nodes.len() {
+        let parent = t.nodes[j].parent
+        let inside = covered[parent]
+        let junk = t.nodes[j].dir && is_rebuildable(t.nodes[j].name)
+        covered[j] = inside || junk
+        if junk && !inside && t.nodes[j].size > 1_000_000 { t.cleanup.push(j) }
+        if !t.nodes[j].dir && !t.nodes[j].folded { keep_largest(mut t, j) }
+    }
+    let order: Vec<(u64, u64)> = []
+    for c in t.cleanup { order.push((t.nodes[c].size, c)) }
+    order.sort_by { a, b => b.0.cmp(a.0) }
+    t.cleanup.clear()
+    for pair in order { t.cleanup.push(pair.1) }
+
+    t.millis = (std.perf.now_ns() - started) / 1_000_000
+    t
+}
+
+/// The children of `at`, biggest first.
+pub fn children(t: Tree, at: u64) -> Vec<u64> {
+    let order: Vec<(u64, u64)> = []
+    if at < t.nodes.len() {
+        let from = t.nodes[at].first
+        for i in from..from + t.nodes[at].count {
+            if !t.nodes[i].gone { order.push((t.nodes[i].size, i)) }
+        }
+    }
+    order.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<u64> = []
+    for pair in order { out.push(pair.1) }
+    out
+}
+
+/// Marks `at` and everything under it as removed and takes its size off every ancestor.
+pub fn forget(mut t: Tree, at: u64) {
+    if at == 0 || at >= t.nodes.len() || t.nodes[at].gone { return }
+    let size = t.nodes[at].size
+    let files = t.nodes[at].files
+    let up = at
+    while up != 0 {
+        up = t.nodes[up].parent
+        t.nodes[up].size -= std.num.min(size, t.nodes[up].size)
+        t.nodes[up].files -= std.num.min(files, t.nodes[up].files)
+    }
+    t.nodes[at].gone = true
+    for j in at + 1..t.nodes.len() {
+        if t.nodes[t.nodes[j].parent].gone { t.nodes[j].gone = true }
+    }
+    let kept: Vec<u64> = []
+    for i in t.largest {
+        if !t.nodes[i].gone { kept.push(i) }
+    }
+    t.largest = kept
+    let still: Vec<u64> = []
+    for i in t.cleanup {
+        if !t.nodes[i].gone { still.push(i) }
+    }
+    t.cleanup = still
+}

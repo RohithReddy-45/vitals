@@ -1,0 +1,123 @@
+/// What differs between operating systems outside the readers: paths, signals and trash.
+namespace vitals
+
+pub fn on_windows() -> bool { std.os.target() is .Windows }
+
+/// Forward slashes work everywhere the app hands a path to the system.
+pub fn portable_path(path: str) -> str {
+    if on_windows() { path.replace("\\", "/") } else { path.clone() }
+}
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if on_windows() || home.len() == 0 { home = std.sys.Env.var("USERPROFILE") ?? home }
+    if home.len() == 0 { "/" } else { portable_path(home) }
+}
+
+/// The top of the disk that `/` in Space should walk.
+pub fn disk_root() -> str needs { std.sys.Env } {
+    if !on_windows() { return "/" }
+    let drive = std.sys.Env.var("SystemDrive") ?? "C:"
+    "${drive}/"
+}
+
+/// Where settings live, following each system's habit.
+pub fn prefs_dir() -> str needs { std.sys.Env } {
+    if on_windows() {
+        let base = portable_path(std.sys.Env.var("APPDATA") ?? "")
+        if base.len() > 0 { return "${base}/vitals" }
+    }
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if xdg.len() > 0 { return "${xdg}/vitals" }
+    let home = home_dir()
+    "${home}/.config/vitals"
+}
+
+/// Ends or kills a process; the message says what happened.
+pub fn send_signal(pid: u64, signal: i32) -> str needs { std.sys.Process } {
+    if on_windows() {
+        let args: Vec<str> = ["/PID", "${pid}"]
+        if signal == 9 { args.push("/F") }
+        return if succeeds("taskkill", args) { "asked ${pid} to stop" } else { "could not stop ${pid}: not yours, or it needs force (K)" }
+    }
+    match (try std.sys.Process.kill(pid, signal)) {
+        .Ok(_) => "sent signal ${signal} to ${pid}",
+        .Err(e) => "could not signal ${pid} (errno ${e.code}): is it another user's process?",
+    }
+}
+
+fn succeeds(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+}
+
+/// `path` percent-encoded the way `.trashinfo` files want it.
+pub fn url_path(path: str) -> str {
+    let out = ""
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '/' || b == '-' || b == '_' || b == '.' || b == '~'
+        if plain {
+            out.push(std.text.from_scalar(b.to_u32()))
+        } else {
+            let hex = "0123456789ABCDEF"
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 15).to_u64()
+            out.push("%")
+            out.push(hex[hi..hi + 1])
+            out.push(hex[lo..lo + 1])
+        }
+    }
+    out
+}
+
+/// The freedesktop trash, for Linux systems without `gio`. Works within one filesystem.
+pub fn xdg_trash(path: str, data_home: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let files = "${data_home}/Trash/files"
+    let info = "${data_home}/Trash/info"
+    let pieces = path.split("/")
+    let base = pieces[pieces.len() - 1].clone()
+    try {
+        std.sys.Fs.make_dir_all(files)?
+        std.sys.Fs.make_dir_all(info)?
+        let name = base.clone()
+        let n = 2u64
+        while std.sys.Fs.exists("${files}/${name}")? || std.sys.Fs.exists("${info}/${name}.trashinfo")? {
+            name = "${base}.${n}"
+            n += 1
+        }
+        let when = output_of("date", ["+%Y-%m-%dT%H:%M:%S"]).trim().clone()
+        let encoded = url_path(path)
+        std.sys.write_text("${info}/${name}.trashinfo", "[Trash Info]\nPath=${encoded}\nDeletionDate=${when}\n")?
+        std.sys.Fs.rename(path, "${files}/${name}")?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Moves `path` somewhere it can be restored from.
+pub fn trash(path: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if std.os.target() is .Windows {
+        let quoted = path.replace("/", "\\").replace("'", "''")
+        let kind = if succeeds("cmd", ["/c", "if exist \"${quoted}\\*\" (exit 0) else (exit 1)"]) { "DeleteDirectory" } else { "DeleteFile" }
+        let script = "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::${kind}('${quoted}', 'OnlyErrorDialogs', 'SendToRecycleBin')"
+        return succeeds("powershell", ["-NoProfile", "-NonInteractive", "-Command", script])
+    }
+    let home = home_dir()
+    if std.os.target() is .MacOs {
+        if succeeds("/usr/bin/trash", [path.clone()]) { return true }
+        return succeeds("mv", ["-n", "--", path.clone(), "${home}/.Trash/"])
+    }
+    if succeeds("gio", ["trash", "--", path.clone()]) { return true }
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? "${home}/.local/share"
+    xdg_trash(path, data)
+}

@@ -1,0 +1,351 @@
+/// Entry point: argument handling, the event loop and the background scanner.
+namespace vitals
+
+/// `df` is a whole process to start, and disks fill slowly.
+/// Kept in step with `package.blood`.
+pub const VERSION: str = "0.1.0"
+
+pub const VOLUME_EVERY_NS: u64 = 30_000_000_000
+/// Finding port owners opens every descriptor of every process.
+pub const PORTS_EVERY_NS: u64 = 6_000_000_000
+
+pub struct Options {
+    dump: bool = false
+    tab: u64 = 0
+    cols: u64 = 140
+    rows: u64 = 42
+    path: str = ""
+    help: bool = false
+    version: bool = false
+    themes: bool = false
+    theme: str = ""
+    plain: bool = false
+    glass: bool = false
+    bad: str = ""
+}
+
+pub fn parse_options(args: Vec<str>) -> Options {
+    let o = Options {}
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        let value = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        match arg {
+            "--help" | "-h" => { o.help = true },
+            "--version" | "-V" => { o.version = true },
+            "--themes" => { o.themes = true },
+            "--plain" => { o.plain = true },
+            "--see-through" => { o.glass = true },
+            "--theme" => {
+                if theme_index(value) is .Some(_) {
+                    o.theme = value
+                    i += 1
+                } else {
+                    o.bad = "unknown theme '${value}' (--themes lists them)"
+                }
+            }
+            "--dump" => {
+                o.dump = true
+                let n = num(value)
+                if n >= 1 && n <= TAB_COUNT {
+                    o.tab = n - 1
+                    i += 1
+                }
+            }
+            "--size" => {
+                let p = value.split("x")
+                if p.len() == 2 {
+                    o.cols = std.num.clamp(num(p[0]), 20, 500)
+                    o.rows = std.num.clamp(num(p[1]), 5, 200)
+                    i += 1
+                } else {
+                    o.bad = "--size wants WIDTHxHEIGHT"
+                }
+            }
+            _ => {
+                if arg.starts_with("-") { o.bad = "unknown option ${arg}" } else { o.path = arg.clone() }
+            }
+        }
+        i += 1
+    }
+    o
+}
+
+priv const USAGE: str = """
+vitals: system monitor and disk space explorer
+
+usage: vitals [options] [DIR]    open the monitor (DIR: open Space and scan it)
+       vitals --dump [1-8] [--size WxH] [DIR]
+                                 print one frame as plain text and exit
+
+  --theme NAME    start with a theme, e.g. --theme nord or --theme rose-pine
+  --themes        list the themes
+  --plain         no Nerd Font icons
+  --see-through   keep the terminal's own background
+  --version       print the version
+"""
+
+/// The absolute form of a directory argument, without a trailing slash.
+fn resolve_dir(path: str) -> str needs { std.sys.Fs } {
+    portable_path(std.path.resolve(path) ?? path.clone())
+}
+
+/// Runs scans one at a time as they are requested, until the request channel closes.
+///
+/// Finished-with trees come back through `spent` to be freed here, on the thread that built
+/// them: freed on another thread, part of each one is never reclaimed (Blood 0.0.23), which
+/// added about 1 MB per rescan of a large folder.
+fn scanner(requests: std.sync.Channel<str>, results: std.sync.Channel<Tree>, spent: std.sync.Channel<Tree>, prog: Progress) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    loop {
+        let root = try { requests.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        if prog.quit.load(std.sync.Ordering.SeqCst) { break }
+        // Each received tree is dropped as soon as it is taken.
+        while spent.try_recv() is .Ok(old) { let _ = old.nodes.len() }
+        let tree = scan(root, prog)
+        let _ = results.try_send(move tree)
+    }
+}
+
+fn run_loop(
+    mut a: App, mut h: terminal.Host, mut u: terminal.Screen,
+    requests: std.sync.Channel<str>, results: std.sync.Channel<Tree>, spent: std.sync.Channel<Tree>, prog: Progress,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Env, WinSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let users = read_users()
+    let buf: [u8; 1024] = [0; 1024]
+    let next_sample = 0u64
+    let next_volumes = 0u64
+    let next_ports = 0u64
+    let changed = true
+    let quit = false
+    let saved = render_prefs(a.prefs())
+    while !quit && h.is_tty() {
+        let now = h.now()
+        if !a.paused && now >= next_sample {
+            let s = take_sample(a.data, users)
+            a.absorb(move s)
+            // The second sample comes quickly so rates appear without a full interval.
+            next_sample = now + (if a.hist.mem.len() == 0 { 200 } else { a.interval_ms }) * 1_000_000
+            changed = true
+        }
+        if !a.paused && now >= next_volumes {
+            a.data.volumes = read_volumes()
+            next_volumes = now + VOLUME_EVERY_NS
+            changed = true
+        }
+        if a.tab == TAB_NET && !a.paused && now >= next_ports {
+            a.data.ports = read_ports(a.data.procs, a.data.ports)
+            next_ports = now + PORTS_EVERY_NS
+            changed = true
+        }
+        match move results.try_recv() {
+            .Ok(tree) => {
+                a.adopt_tree(move tree)
+                changed = true
+            }
+            .Err(_) => {}
+        }
+        if a.scanning {
+            a.scanned_files = prog.files.load(std.sync.Ordering.Relaxed)
+            a.scanned_bytes = prog.bytes.load(std.sync.Ordering.Relaxed)
+            a.frame += 1
+            changed = true
+        }
+
+        if changed {
+            terminal.clear(mut u.grid)
+            let size = h.size()
+            a.aspect = cell_aspect(size.ws_col.to_u64(), size.ws_row.to_u64(), size.ws_xpixel.to_u64(), size.ws_ypixel.to_u64())
+            paint(mut u.grid, mut a, u.cols.to_u64(), u.rows.to_u64())
+            u.dirty = true
+            changed = false
+        }
+        // Remember settings once they are settled, not while the theme list is previewing.
+        if !a.picking {
+            let now_prefs = render_prefs(a.prefs())
+            if now_prefs != saved {
+                save_prefs(now_prefs)
+                saved = now_prefs
+            }
+        }
+        let bytes = u.present(a.frame)
+        if !h.show(mut u, bytes) { break }
+
+        // Input wakes the read at once, so an idle screen only needs waking for the next sample.
+        let wake = h.now() + (if a.scanning { 80 } else { 1000 }) * 1_000_000
+        if !a.paused && next_sample < wake { wake = next_sample }
+        let got = h.read(u.wait_deadline(wake), mut buf)
+        if got < 0 { break }
+        u.keys_from_host(h)
+        let input: [u8] = if got > 0 { buf[0..got.to_u64()] } else { [] }
+        loop {
+            let ev = u.read_event(input)
+            let cmd: Command = match ev {
+                .None => break,
+                .Key { code, mods, kind, .. } => {
+                    changed = true
+                    if kind == terminal.KEY_RELEASE { Command.None } else { on_key(mut a, code, mods) }
+                }
+                .Mouse { kind, col, row, .. } => {
+                    // The pointer merely moving changes nothing on screen.
+                    if kind != terminal.MOUSE_MOVE && kind != terminal.MOUSE_RELEASE { changed = true }
+                    on_mouse(mut a, kind, col.to_u64(), row.to_u64())
+                }
+                _ => {
+                    changed = true
+                    Command.None
+                }
+            }
+            match cmd {
+                .None => {},
+                .Quit => {
+                    quit = true
+                    break
+                }
+                .Scan { root } => {
+                    prog.cancel.store(false, std.sync.Ordering.SeqCst)
+                    prog.files.store(0, std.sync.Ordering.SeqCst)
+                    prog.bytes.store(0, std.sync.Ordering.SeqCst)
+                    a.scanning = true
+                    a.scan_root = root.clone()
+                    // Let go of the last tree first, so two are never held at once.
+                    let old = std.mem.replace(mut a.tree, Tree {})
+                    let _ = spent.try_send(move old)
+                    a.has_tree = false
+                    a.rows = []
+                    a.scanned_files = 0
+                    a.scanned_bytes = 0
+                    let _ = requests.try_send(root.clone())
+                }
+                .CancelScan => {
+                    prog.cancel.store(true, std.sync.Ordering.SeqCst)
+                }
+                .Signal { pid, signal } => {
+                    a.status = send_signal(pid, signal)
+                    next_sample = h.now() + 300_000_000
+                }
+                .Trash { node, path } => {
+                    if trash(path) {
+                        forget(mut a.tree, node)
+                        a.refresh_space()
+                        a.status = "moved to trash: ${path}"
+                        next_volumes = 0
+                    } else {
+                        a.status = "gio could not trash ${path}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn save_prefs(text: str) needs { std.sys.Fs, std.sys.Env } {
+    let dir = prefs_dir()
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("${dir}/config", text)?
+    } catch {
+        std.sys.IoError { .. } => { return }
+    }
+}
+
+/// Fills `a` with two samples so rates exist, then paints one frame as text.
+fn dump(mut a: App, o: Options) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, WinSys, std.os.Libc } {
+    let users = read_users()
+    let first = Sample {}
+    read_host(mut first)
+    let one = take_sample(first, users)
+    a.absorb(move one)
+    std.time.sleep(std.time.millis(400))
+    let two = take_sample(a.data, users)
+    a.absorb(move two)
+    a.data.volumes = read_volumes()
+    a.data.ports = read_ports(a.data.procs, [])
+    a.tab = o.tab
+    if o.tab == TAB_SPACE {
+        let prog = Progress.new()
+        let root = if o.path.len() > 0 { resolve_dir(o.path) } else { a.home.clone() }
+        a.adopt_tree(scan(root, prog))
+    }
+    let u = terminal.Screen.new(terminal.look_from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark), o.cols.to_u16(), o.rows.to_u16())
+    paint(mut u.grid, mut a, o.cols, o.rows)
+    let out = ""
+    for row in 0..o.rows {
+        for col in 0..o.cols {
+            out.push(terminal.cell_text(u.grid, col, row))
+        }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.tasks.PoolTasks, WinSys,
+    } {
+        let o = parse_options(std.os.args())
+        if o.help {
+            std.sys.Stdio.write_out(USAGE) ?? ()
+            return 0
+        }
+        if o.bad.len() > 0 {
+            std.sys.Stdio.eprintln("vitals: ${o.bad}")
+            return 2
+        }
+        if o.version {
+            std.sys.Stdio.write_out("vitals ${VERSION}\n") ?? ()
+            return 0
+        }
+        if o.themes {
+            for name in theme_names() { std.sys.Stdio.write_out("${name}\n") ?? () }
+            return 0
+        }
+        let a = App {}
+        a.home = home_dir()
+        a.root = disk_root()
+        if std.os.target() is .Linux { read_host(mut a.data) }
+        let file = prefs_dir()
+        a.apply_prefs(parse_prefs(std.sys.Fs.read_text("${file}/config") ?? ""))
+        // The bare Linux console has neither the icons nor the colours.
+        if (std.sys.Env.var("TERM") ?? "") == "linux" { a.plain = true }
+        if theme_index(o.theme) is .Some(chosen) { a.theme = chosen }
+        if o.plain { a.plain = true }
+        if o.glass { a.glass = true }
+        if o.dump {
+            std.sys.Stdio.write_out(dump(mut a, o)) ?? ()
+            return 0
+        }
+
+        let h = terminal.Host.open_options(terminal.HostOptions {})
+        if !h.is_tty() {
+            let _ = terminal.Host.close(move h)
+            std.sys.Stdio.eprintln("vitals: needs a terminal (try --dump)")
+            return 2
+        }
+        let ws = h.size()
+        let u = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, ws.ws_col, ws.ws_row)
+
+        let prog = Progress.new()
+        let requests: std.sync.Channel<str> = std.sync.Channel.new(8)
+        let results: std.sync.Channel<Tree> = std.sync.Channel.new(8)
+        let spent: std.sync.Channel<Tree> = std.sync.Channel.new(8)
+        scope {
+            let worker = fork { scanner(requests, results, spent, prog) }
+            if o.path.len() > 0 {
+                let root = resolve_dir(o.path)
+                a.tab = TAB_SPACE
+                a.scanning = true
+                a.scan_root = root.clone()
+                let _ = requests.try_send(move root)
+            }
+            run_loop(mut a, mut h, mut u, requests, results, spent, prog)
+            prog.quit.store(true, std.sync.Ordering.SeqCst)
+            prog.cancel.store(true, std.sync.Ordering.SeqCst)
+            std.sync.Channel.close(requests)
+            std.tasks.Task.join_ok(move worker)
+        }
+        std.sync.Channel.release(requests)
+        std.sync.Channel.release(results)
+        std.sync.Channel.release(spent)
+        terminal.Host.close(move h).to_u8()
+    }
+}

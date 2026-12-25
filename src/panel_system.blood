@@ -1,0 +1,229 @@
+/// Disks, network, processes and sensors.
+namespace vitals
+
+/// A chart of a byte rate with its current value and scale.
+fn rate_card(mut g: terminal.Grid, t: Theme, outer: Rect, code: u32, title: str, series_in: Vec<u64>, color: u32) {
+    let top = window_peak(series_in, if outer.w > 4 { outer.w - 4 } else { 0 }, 1024)
+    let now = rate(latest(series_in))
+    let peak = rate(top)
+    let r = card(mut g, t, outer, code, "${title} ${now}", "peak ${peak}", color)
+    graph(mut g, t, r, series_in, top, mix(t.panel, color, 1, 2), color, false)
+}
+
+pub fn paint_disks(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
+    let want = a.data.volumes.len() * 3 + 2
+    let top_h = std.num.max(std.num.min(want, body.h / 2), 5)
+    let r = card(mut g, t, box_at(0, body.y, body.w, top_h), 0xF02CA, "filesystems", "press 5 to see what is using them", t.peach)
+    let line = 0u64
+    for v in a.data.volumes {
+        if line + 1 >= r.h { break }
+        let used = human(v.used)
+        let total = human(v.total)
+        let free = human(v.avail)
+        let p = ratio(v.used, v.used + v.avail)
+        let share = percent(p)
+        row_pair(mut g, r, line, "${v.mount}  ${v.device} (${v.kind})", "${used} of ${total}  ·  ${free} free  ·  ${share}",
+            strong(t.title, t.panel), ink(t.text, t.panel))
+        gauge(mut g, t, r.x, r.y + line + 1, r.w, p, t.panel)
+        line += 3
+    }
+
+    let y = body.y + top_h
+    let rest = body.h - top_h
+    let dev_h = std.num.min(a.data.disks.len() + 3, rest / 2)
+    let chart_h = rest - dev_h
+    let half = body.w / 2
+    rate_card(mut g, t, box_at(0, y, half, chart_h), 0xF01DA, "read", a.hist.read, t.good)
+    rate_card(mut g, t, box_at(half, y, body.w - half, chart_h), 0xF0552, "write", a.hist.write, t.accent2)
+
+    let d = card(mut g, t, box_at(0, y + chart_h, body.w, dev_h), 0xF02CA, "devices", "", t.accent)
+    if d.h < 1 { return }
+    row_pair(mut g, d, 0, "DEVICE", "READ          WRITE    BUSY", ink(t.dim, t.panel), ink(t.dim, t.panel))
+    for i in 0..a.data.disks.len() {
+        if i + 1 >= d.h { break }
+        let line2 = d.y + 1 + i
+        let _ = put(mut g, d.x, line2, 16, a.data.disks[i].name, strong(t.title, t.panel))
+        let rd = rate(a.data.disks[i].read_rate)
+        let wr = rate(a.data.disks[i].write_rate)
+        let busy = percent(a.data.disks[i].busy)
+        put_right(mut g, d.x + 17, d.x + d.w - 23, line2, rd, ink(t.good, t.panel))
+        put_right(mut g, d.x + 17, d.x + d.w - 8, line2, wr, ink(t.accent2, t.panel))
+        put_right(mut g, d.x + 17, d.x + d.w, line2, busy, ink(heat(t, a.data.disks[i].busy), t.panel))
+    }
+}
+
+pub fn paint_network(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
+    let chart_h = std.num.max(body.h / 2, 7)
+    let chart = card(mut g, t, box_at(0, body.y, body.w, chart_h), 0xF06F3, "traffic", "download above, upload below", t.good)
+    mirrored_network(mut g, a, t, chart)
+
+    let y = body.y + chart_h
+    let if_h = std.num.max(std.num.min(a.data.nets.len() + 3, (body.h - chart_h) / 2), 4)
+    let r = card(mut g, t, box_at(0, y, body.w, if_h), 0xF06F3, "interfaces", "totals since boot", t.accent)
+    row_pair(mut g, r, 0, "NAME", "DOWN/s         UP/s    RECEIVED        SENT", ink(t.dim, t.panel), ink(t.dim, t.panel))
+    for i in 0..a.data.nets.len() {
+        if i + 1 >= r.h { break }
+        let line = r.y + 1 + i
+        let mark = if a.data.nets[i].up { "●" } else { "○" }
+        let _ = put(mut g, r.x, line, 2, mark, ink(if a.data.nets[i].up { t.good } else { t.dim }, t.panel))
+        let _ = put(mut g, r.x + 2, line, 18, a.data.nets[i].name, strong(t.title, t.panel))
+        let rx = rate(a.data.nets[i].rx_rate)
+        let tx = rate(a.data.nets[i].tx_rate)
+        let total_rx = human(a.data.nets[i].rx)
+        let total_tx = human(a.data.nets[i].tx)
+        put_right(mut g, r.x + 20, r.x + r.w - 37, line, rx, ink(t.good, t.panel))
+        put_right(mut g, r.x + 20, r.x + r.w - 24, line, tx, ink(t.accent2, t.panel))
+        put_right(mut g, r.x + 20, r.x + r.w - 12, line, total_rx, ink(t.text, t.panel))
+        put_right(mut g, r.x + 20, r.x + r.w, line, total_tx, ink(t.text, t.panel))
+    }
+
+    let py = y + if_h
+    if body.y + body.h < py + 3 { return }
+    let note = "${a.data.ports.len()} open"
+    let p = card(mut g, t, box_at(0, py, body.w, body.y + body.h - py), 0xF048B, "listening ports", note, t.peach)
+    row_pair(mut g, p, 0, "PROTO  PORT    REACHABLE FROM    PROCESS", "", ink(t.dim, t.panel), ink(t.dim, t.panel))
+    // Ports spill into a second column when one is not enough.
+    let per = if p.h > 1 { p.h - 1 } else { 0 }
+    let columns = if p.w >= 120 { 2u64 } else { 1 }
+    let cw = p.w / columns
+    for i in 0..a.data.ports.len() {
+        if per == 0 || i / per >= columns { break }
+        let x = p.x + (i / per) * cw
+        let line = p.y + 1 + i % per
+        let exposed = a.data.ports[i].address == "all interfaces"
+        let _ = put(mut g, x, line, 6, a.data.ports[i].proto, ink(t.dim, t.panel))
+        let _ = put(mut g, x + 7, line, 6, "${a.data.ports[i].port}", strong(t.title, t.panel))
+        let _ = put(mut g, x + 15, line, 17, a.data.ports[i].address, ink(if exposed { t.warn } else { t.good }, t.panel))
+        let owner = if a.data.ports[i].owner.len() > 0 { a.data.ports[i].owner.clone() } else { "another user" }
+        if cw > 34 {
+            let _ = put(mut g, x + 33, line, cw - 34, owner, ink(t.text, t.panel))
+        }
+    }
+}
+
+/// A column title that sorts when clicked; the active one carries an arrow.
+pub fn column_title(mut g: terminal.Grid, mut a: App, t: Theme, at: Rect, label: str, column: u64) {
+    let active = a.sort == column
+    let used = put(mut g, at.x, at.y, at.w, label, strong(if active { t.accent } else { t.dim }, t.panel))
+    if active && used < at.w {
+        // CPU and memory run downwards unless reversed; PID and name upwards.
+        let down = (column < 2) != a.reverse
+        let _ = put(mut g, at.x + used, at.y, 1, if down { "▼" } else { "▲" }, strong(t.accent, t.panel))
+    }
+    a.headers.push((at, column))
+}
+
+pub fn paint_processes(mut g: terminal.Grid, mut a: App, t: Theme, body: Rect) {
+    let by = sort_name(a.sort)
+    let threads = count(a.data.threads)
+    let title = "processes  ${a.order.len()} of ${a.data.procs.len()}"
+    let r = card(mut g, t, body, 0xF0493, title, "${threads} threads  ·  sorted by ${by}", t.accent)
+    if r.h < 3 { return }
+    let top = 0u64
+    if a.typing || a.filter.len() > 0 {
+        let cursor = if a.typing { "▏" } else { "" }
+        let mark = icon(t, 0xF0349)
+        let _ = put(mut g, r.x, r.y, r.w, "${mark}filter: ${a.filter}${cursor}", strong(t.warn, t.panel))
+        top = 1
+    }
+    let head = r.y + top
+    let narrow = r.w < 100
+    let _ = put(mut g, r.x, head, r.w, "         USER       S  THR", strong(t.dim, t.panel))
+    column_title(mut g, mut a, t, box_at(r.x, head, 7, 1), "    PID", 2)
+    column_title(mut g, mut a, t, box_at(r.x + 27, head, 14, 1), "   CPU%", 0)
+    column_title(mut g, mut a, t, box_at(r.x + 42, head, 10, 1), "       MEM", 1)
+    column_title(mut g, mut a, t, box_at(r.x + 56, head, 12, 1), "COMMAND", 3)
+    let page = r.h - top - 1
+    a.procs.fit(a.order.len(), page)
+    a.list_area = box_at(r.x, head + 1, r.w, page)
+    for n in 0..page {
+        let at = a.procs.offset + n
+        if at >= a.order.len() { break }
+        let i = a.order[at]
+        let y = head + 1 + n
+        let chosen = at == a.procs.selected
+        let zebra = if n % 2 == 1 { mix(t.panel, t.track, 2, 5) } else { t.panel }
+        let bg = if chosen { t.select } else { zebra }
+        fill(mut g, box_at(r.x - 1, y, r.w + 2, 1), bg)
+        if chosen { dot(mut g, r.x - 1, y, 0x258C, ink(t.accent, bg)) }
+        put_right(mut g, r.x, r.x + 7, y, "${a.data.procs[i].pid}", ink(t.dim, bg))
+        let _ = put(mut g, r.x + 9, y, 10, a.data.procs[i].user, ink(t.accent2, bg))
+        let running = a.data.procs[i].state == "R"
+        let _ = put(mut g, r.x + 20, y, 1, a.data.procs[i].state, ink(if running { t.good } else { t.dim }, bg))
+        put_right(mut g, r.x + 22, r.x + 26, y, "${a.data.procs[i].threads}", ink(t.dim, bg))
+        let cpu = a.data.procs[i].cpu
+        let color = heat(t, std.num.min(cpu, 1000))
+        put_right(mut g, r.x + 27, r.x + 34, y, "${cpu / 10}.${cpu % 10}", strong(color, bg))
+        meter(mut g, t, r.x + 35, y, 6, std.num.min(cpu, 1000), t.good, color, bg)
+        let mem = human(a.data.procs[i].rss)
+        put_right(mut g, r.x + 42, r.x + 52, y, mem, ink(t.text, bg))
+        let mark = icon(t, process_icon(a.data.procs[i].name, a.data.procs[i].rss))
+        let _ = put(mut g, r.x + 54, y, 2, mark, ink(series(t, a.data.procs[i].pid), bg))
+        let name_w = if !narrow { 18 } else if r.w > 57 { r.w - 57 } else { 0 }
+        let _ = put(mut g, r.x + 56, y, name_w, a.data.procs[i].name, strong(t.title, bg))
+        if !narrow {
+            let _ = put(mut g, r.x + 75, y, r.w - 75, a.data.procs[i].cmd, ink(t.dim, bg))
+        }
+    }
+}
+
+pub fn paint_sensors(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
+    let left = body.w / 2
+    let info_h = 9u64
+    let info = card(mut g, t, box_at(0, body.y, left, info_h), 0xF05F6, "system", "", t.accent)
+    let up = duration(a.data.uptime)
+    let cores = if a.data.usage.len() > 1 { a.data.usage.len() - 1 } else { 0 }
+    let gpu = if a.data.gpu.len() > 0 { a.data.gpu.clone() } else { "no readable GPU counters" }
+    let rows: Vec<(str, str)> = [
+        ("host", a.data.host.clone()),
+        ("kernel", "Linux ${a.data.kernel}"),
+        ("cpu", a.data.cpu_model.clone()),
+        ("cores", "${cores}"),
+        ("load", a.data.load.clone()),
+        ("uptime", up),
+        ("gpu", gpu),
+    ]
+    for i in 0..rows.len() {
+        if i >= info.h { break }
+        let _ = put(mut g, info.x, info.y + i, 8, rows[i].0, ink(t.accent, t.panel))
+        if info.w > 9 {
+            let _ = put(mut g, info.x + 9, info.y + i, info.w - 9, rows[i].1, ink(t.text, t.panel))
+        }
+    }
+
+    let y = body.y + info_h
+    let rest = body.h - info_h
+    let batt_h = if a.data.battery.len() > 0 { 4u64 } else { 0 }
+    if batt_h > 0 && rest >= batt_h {
+        let share = percent(a.data.battery_permille)
+        let level = if a.data.battery_permille < 200 { t.bad } else if a.data.battery_permille < 400 { t.warn } else { t.good }
+        let b = card(mut g, t, box_at(0, y, left, batt_h), 0xF0079, "battery ${share}", "", level)
+        let _ = put(mut g, b.x, b.y, b.w, a.data.battery, ink(t.text, t.panel))
+        meter(mut g, t, b.x, b.y + 1, b.w, a.data.battery_permille, mix(t.panel, level, 3, 5), level, t.panel)
+    }
+    if rest > batt_h + 3 {
+        let temp = hottest(a.data.sensors)
+        let chart = card(mut g, t, box_at(0, y + batt_h, left, rest - batt_h), 0xF050F, "hottest sensor ${temp}°C", "scale 0-100°C", t.bad)
+        graph(mut g, t, chart, a.hist.temp, 100, t.good, t.bad, false)
+    }
+
+    let r = card(mut g, t, box_at(left, body.y, body.w - left, body.h), 0xF050F, "sensors", "", t.peach)
+    // Spread the readings out when there is room to.
+    let step = if a.data.sensors.len() * 2 <= r.h { 2u64 } else { 1 }
+    for i in 0..a.data.sensors.len() {
+        if i * step >= r.h { break }
+        let line = r.y + i * step
+        let chip = a.data.sensors[i].chip.clone()
+        let label = a.data.sensors[i].label.clone()
+        let _ = put(mut g, r.x, line, 24, "${chip} ${label}", ink(t.text, t.panel))
+        let v = a.data.sensors[i].value
+        if a.data.sensors[i].fan {
+            let mark = icon(t, 0xF0210)
+            put_right(mut g, r.x + 25, r.x + r.w, line, "${mark}${v} rpm", ink(t.teal, t.panel))
+        } else {
+            let p = std.num.min(v * 10, 1000)
+            if r.w > 36 { gauge(mut g, t, r.x + 25, line, r.w - 32, p, t.panel) }
+            put_right(mut g, r.x + 25, r.x + r.w, line, "${v}°C", strong(heat(t, p), t.panel))
+        }
+    }
+}

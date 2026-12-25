@@ -1,0 +1,213 @@
+/// macOS readers, built on the tools every Mac ships with. Parsers take text for testing.
+namespace vitals
+
+/// The standard output of `program args...`, or an empty string if it fails.
+pub fn output_of(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.timeout(mut cmd, 3_000_000_000)
+    try {
+        let out = std.sys.Process.run(cmd)?
+        std.text.from_utf8_lossy(out.stdout)
+    } catch {
+        std.sys.IoError { .. } => "",
+        std.sys.Nonzero { .. } => "",
+    }
+}
+
+/// `[[dd-]hh:]mm:ss.cc` as centiseconds.
+pub fn parse_cpu_time(text: str) -> u64 {
+    let days = 0u64
+    let clock = text.clone()
+    let dash = text.split("-")
+    if dash.len() == 2 {
+        days = num(dash[0])
+        clock = dash[1].clone()
+    }
+    let parts = clock.split(":")
+    let seconds = 0u64
+    let hundredths = 0u64
+    for i in 0..parts.len() {
+        if i + 1 < parts.len() {
+            seconds = seconds * 60 + num(parts[i])
+        } else {
+            let tail = parts[i].split(".")
+            seconds = seconds * 60 + num(tail[0])
+            if tail.len() == 2 { hundredths = num(tail[1]) }
+        }
+    }
+    (days * 86400 + seconds) * 100 + hundredths
+}
+
+/// `ps -axo pid=,ppid=,user=,state=,rss=,time=,command=`.
+pub fn parse_ps(text: str) -> Vec<Proc> {
+    let out: Vec<Proc> = []
+    for line in text.split("\n") {
+        let w = words(line)
+        if w.len() < 7 { continue }
+        let cmd = w[6].clone()
+        for i in 7..w.len() {
+            cmd.push(" ")
+            cmd.push(w[i])
+        }
+        // The name is the last part of the program's path, which may itself contain spaces.
+        let program = cmd.split(" -")[0].clone()
+        let pieces = program.split("/")
+        let name = pieces[pieces.len() - 1].clone()
+        let state: str = w[3][0..1].clone()
+        out.push(Proc {
+            pid: num(w[0]), ppid: num(w[1]), user: w[2].clone(), state,
+            rss: num(w[4]) * 1024, ticks: parse_cpu_time(w[5]), name, cmd,
+        })
+    }
+    out
+}
+
+/// Summed `%cpu` over all processes (`ps -A -o %cpu=`), as permille of the whole machine.
+pub fn parse_cpu_share(text: str, cores: u64) -> u64 {
+    let tenths = 0u64
+    for line in text.split("\n") {
+        let parts = line.trim().split(".")
+        tenths += num(parts[0]) * 10
+        if parts.len() == 2 && parts[1].len() > 0 { tenths += num(parts[1][0..1]) }
+    }
+    std.num.min(tenths / std.num.max(cores, 1), 1000)
+}
+
+fn pages_of(text: str, label: str) -> u64 {
+    for line in text.split("\n") {
+        if !line.starts_with(label) { continue }
+        let parts = line.split(":")
+        if parts.len() < 2 { continue }
+        return num(parts[1].trim().replace(".", ""))
+    }
+    0
+}
+
+/// `vm_stat`, whose first line names the page size.
+pub fn parse_vm_stat(text: str, total: u64) -> Mem {
+    let page = 4096u64
+    let w = words(text.split("\n")[0])
+    for i in 0..w.len() {
+        if w[i] == "of" && i + 1 < w.len() { page = num(w[i + 1]) }
+    }
+    let free = pages_of(text, "Pages free") * page
+    let spare = (pages_of(text, "Pages inactive") + pages_of(text, "Pages speculative") + pages_of(text, "Pages purgeable")) * page
+    Mem {
+        total,
+        free,
+        available: std.num.min(free + spare, total),
+        cached: pages_of(text, "File-backed pages") * page,
+        slab: pages_of(text, "Pages wired down") * page,
+    }
+}
+
+/// `1024.50M` or `2.00G` as bytes.
+fn sized(text: str) -> u64 {
+    if text.len() < 2 { return 0 }
+    let unit: u64 = if text.ends_with("G") { 1_073_741_824 } else if text.ends_with("M") { 1_048_576 } else { 1024 }
+    let digits_part = text[0..text.len() - 1].clone()
+    let whole = digits_part.split(".")[0].clone()
+    num(whole) * unit
+}
+
+/// `vm.swapusage`: `total = 2048.00M  used = 1000.25M  free = 1047.75M`.
+pub fn parse_swap(text: str, mut m: Mem) {
+    let w = words(text)
+    for i in 0..w.len() {
+        if i + 2 >= w.len() || w[i + 1] != "=" { continue }
+        if w[i] == "total" { m.swap_total = sized(w[i + 2]) }
+        if w[i] == "free" { m.swap_free = sized(w[i + 2]) }
+    }
+}
+
+/// `netstat -ibn`, one `<Link#>` row per interface. The address column is sometimes empty,
+/// so byte counts are found from the end of the row.
+pub fn parse_netstat_bytes(text: str) -> Vec<NetIf> {
+    let out: Vec<NetIf> = []
+    for line in text.split("\n") {
+        let w = words(line)
+        if w.len() < 10 || !w[2].starts_with("<Link") || w[0].starts_with("lo") { continue }
+        let n = w.len()
+        let rx = num(w[n - 5])
+        let tx = num(w[n - 2])
+        if rx == 0 && tx == 0 { continue }
+        out.push(NetIf { name: w[0].replace("*", ""), rx, tx, up: !w[0].ends_with("*") })
+    }
+    out
+}
+
+/// `df -Pk`. APFS volumes share one pool, so only `/` and outside disks are listed.
+pub fn parse_df_macos(text: str) -> Vec<Volume> {
+    let out: Vec<Volume> = []
+    for line in text.split("\n") {
+        let w = words(line)
+        if w.len() < 6 || !w[0].starts_with("/dev/") { continue }
+        let mount = w[5].clone()
+        for i in 6..w.len() {
+            mount.push(" ")
+            mount.push(w[i])
+        }
+        if mount != "/" && !mount.starts_with("/Volumes/") { continue }
+        let total = num(w[1]) * 1024
+        let avail = num(w[3]) * 1024
+        // What `/` reports as used is only the sealed system; the rest of the pool is the data.
+        let used = if mount == "/" { total - std.num.min(avail, total) } else { num(w[2]) * 1024 }
+        out.push(Volume { device: w[0].clone(), kind: "apfs", mount, total, used, avail })
+    }
+    out
+}
+
+/// `pmset -g batt`: percentage and charging state.
+pub fn parse_pmset(text: str, mut s: Sample) {
+    for line in text.split("\n") {
+        if !line.contains("InternalBattery") { continue }
+        let parts = line.split(";")
+        let head = words(parts[0])
+        if head.len() == 0 { break }
+        s.battery_permille = num(head[head.len() - 1].replace("%", "")) * 10
+        if parts.len() > 1 { s.battery = parts[1].trim().clone() }
+    }
+}
+
+/// `lsof -nP -iTCP -sTCP:LISTEN`.
+pub fn parse_lsof(text: str) -> Vec<Port> {
+    let out: Vec<Port> = []
+    for line in text.split("\n") {
+        let w = words(line)
+        if w.len() < 10 || w[9] != "(LISTEN)" { continue }
+        let local = w[8].split(":")
+        if local.len() < 2 { continue }
+        out.push(Port {
+            proto: "tcp", port: num(local[local.len() - 1]), address: address_of(w[8]), inode: 0,
+            owner: "${w[0]} (${w[1]})",
+        })
+    }
+    out
+}
+
+pub fn read_macos(mut s: Sample) needs { std.sys.Process } {
+    if s.host.len() == 0 {
+        s.host = output_of("sysctl", ["-n", "kern.hostname"]).trim().clone()
+        s.kernel = output_of("sysctl", ["-n", "kern.osrelease"]).trim().clone()
+        s.cpu_model = output_of("sysctl", ["-n", "machdep.cpu.brand_string"]).trim().clone()
+    }
+    let cores = num(output_of("sysctl", ["-n", "hw.logicalcpu"]))
+    s.usage = [parse_cpu_share(output_of("ps", ["-A", "-o", "%cpu="]), cores)]
+    s.procs = parse_ps(output_of("ps", ["-axo", "pid=,ppid=,user=,state=,rss=,time=,command="]))
+
+    let total = num(output_of("sysctl", ["-n", "hw.memsize"]))
+    s.mem = parse_vm_stat(output_of("vm_stat", []), total)
+    parse_swap(output_of("sysctl", ["-n", "vm.swapusage"]), mut s.mem)
+    s.nets = parse_netstat_bytes(output_of("netstat", ["-ibn"]))
+
+    let load = words(output_of("sysctl", ["-n", "vm.loadavg"]))
+    if load.len() > 3 { s.load = "${load[1]}  ${load[2]}  ${load[3]}" }
+    let boot = words(output_of("sysctl", ["-n", "kern.boottime"]))
+    if boot.len() > 3 {
+        let started = num(boot[3].replace(",", ""))
+        let now = num(output_of("date", ["+%s"]))
+        if started > 0 && now > started { s.uptime = now - started }
+    }
+    parse_pmset(output_of("pmset", ["-g", "batt"]), mut s)
+}

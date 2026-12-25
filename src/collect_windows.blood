@@ -1,0 +1,250 @@
+/// Windows readers: direct kernel32, ntdll and iphlpapi calls, parsed out of byte buffers.
+namespace vitals
+
+pub extern service WinSys {
+    @target(os: "windows")
+    fn processor_times(class: u32, @ptr mut out: [u8], len: u32, mut used: u32) -> i32 = "NtQuerySystemInformation";
+    @target(os: "windows")
+    fn memory_status(@ptr mut out: [u8]) -> i32 = "GlobalMemoryStatusEx";
+    @target(os: "windows")
+    fn tick_count() -> u64 = "GetTickCount64";
+    @target(os: "windows")
+    fn snapshot(flags: u32, pid: u32) -> u64 = "CreateToolhelp32Snapshot";
+    @target(os: "windows")
+    fn first_process(handle: u64, @ptr mut entry: [u8]) -> i32 = "Process32FirstW";
+    @target(os: "windows")
+    fn next_process(handle: u64, @ptr mut entry: [u8]) -> i32 = "Process32NextW";
+    @target(os: "windows")
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
+    @target(os: "windows")
+    fn process_times(handle: u64, @ptr mut created: [u8], @ptr mut exited: [u8], @ptr mut kernel: [u8], @ptr mut user: [u8]) -> i32 = "GetProcessTimes";
+    @target(os: "windows")
+    fn process_memory(handle: u64, @ptr mut counters: [u8], len: u32) -> i32 = "K32GetProcessMemoryInfo";
+    @target(os: "windows")
+    fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    @target(os: "windows")
+    fn logical_drives() -> u32 = "GetLogicalDrives";
+    @target(os: "windows")
+    fn drive_type(@ptr path: [u16]) -> u32 = "GetDriveTypeW";
+    @target(os: "windows")
+    fn disk_space(@ptr path: [u16], @ptr mut avail: [u8], @ptr mut total: [u8], @ptr mut free: [u8]) -> i32 = "GetDiskFreeSpaceExW";
+    @target(os: "windows")
+    fn interface_table(@ptr mut out: [u8], mut size: u32, order: i32) -> u32 = "GetIfTable";
+    @target(os: "windows")
+    fn power_status(@ptr mut out: [u8]) -> i32 = "GetSystemPowerStatus";
+}
+
+pub fn le16(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8)
+}
+
+pub fn le32(b: [u8], at: u64) -> u64 {
+    (le16(b, at) | (le16(b, at + 2) << 16)).to_u64()
+}
+
+pub fn le64(b: [u8], at: u64) -> u64 {
+    le32(b, at) | (le32(b, at + 4) << 32)
+}
+
+/// A NUL-terminated UTF-16 string of at most `max` units; unpaired surrogates become `?`.
+pub fn utf16_at(b: [u8], at: u64, max: u64) -> str {
+    let out = ""
+    for i in 0..max {
+        let unit = le16(b, at + i * 2)
+        if unit == 0 { break }
+        out.push(std.text.from_scalar(if unit >= 0xD800 && unit <= 0xDFFF { '?' } else { unit }))
+    }
+    out
+}
+
+/// Kernel time includes idle time, so busy is kernel plus user less idle.
+pub fn parse_processor_times(b: [u8], cores: u64) -> Vec<CpuTimes> {
+    let out: Vec<CpuTimes> = [CpuTimes {}]
+    let all = CpuTimes {}
+    for i in 0..cores {
+        let at = i * 48
+        let idle = le64(b, at)
+        let total = le64(b, at + 8) + le64(b, at + 16)
+        out.push(CpuTimes { total, idle })
+        all.total += total
+        all.idle += idle
+    }
+    out[0] = all
+    out
+}
+
+fn drive_path(letter: u32) -> [u16; 4] {
+    [('A' + letter).to_u16(), ':', '\\', 0]
+}
+
+pub fn windows_volumes() -> Vec<Volume> needs { WinSys } {
+    let out: Vec<Volume> = []
+    if std.os.target() is .Windows {
+        let mask = WinSys.logical_drives()
+        for letter in 0..26u32 {
+            if (mask >> letter) & 1 == 0 { continue }
+            let path = drive_path(letter)
+            // Fixed disks only: probing an empty card reader or a dead share can hang.
+            if WinSys.drive_type(path) != 3 { continue }
+            let avail: [u8; 8] = [0; 8]
+            let total: [u8; 8] = [0; 8]
+            let free: [u8; 8] = [0; 8]
+            if WinSys.disk_space(path, mut avail, mut total, mut free) == 0 { continue }
+            let size = le64(total, 0)
+            let left = le64(free, 0)
+            let drive = std.text.from_scalar('A' + letter)
+            out.push(Volume {
+                device: "${drive}:", kind: "fixed", mount: "${drive}:/",
+                total: size, used: size - std.num.min(left, size), avail: le64(avail, 0),
+            })
+        }
+    }
+    out
+}
+
+pub fn read_windows(mut s: Sample) needs { WinSys, std.sys.Env } {
+    if std.os.target() is .Windows {
+        let times: [u8; 3072] = [0; 3072]
+        let used = 0u32
+        if WinSys.processor_times(8, mut times, 3072, mut used) == 0 {
+            s.cpus = parse_processor_times(times, used.to_u64() / 48)
+        }
+
+        let memory: [u8; 64] = [0; 64]
+        memory[0] = 64
+        if WinSys.memory_status(mut memory) != 0 {
+            let total = le64(memory, 8)
+            let avail = le64(memory, 16)
+            let commit = le64(memory, 24)
+            let commit_free = le64(memory, 32)
+            // The commit limit is RAM plus page file; the excess over RAM is the page file.
+            let swap = if commit > total { commit - total } else { 0 }
+            let spare = if commit_free > avail { commit_free - avail } else { 0 }
+            s.mem = Mem { total, available: avail, free: avail, swap_total: swap, swap_free: std.num.min(spare, swap) }
+        }
+        s.uptime = WinSys.tick_count() / 1000
+
+        read_windows_procs(mut s)
+        read_windows_nets(mut s)
+
+        let power: [u8; 12] = [0; 12]
+        if WinSys.power_status(mut power) != 0 && (power[1] & 128) == 0 && power[2] <= 100 {
+            s.battery_permille = power[2].to_u64() * 10
+            s.battery = if power[0] == 1 { "plugged in" } else { "on battery" }
+        }
+        s.host = std.sys.Env.var("COMPUTERNAME") ?? "windows"
+        s.cpu_model = std.sys.Env.var("PROCESSOR_IDENTIFIER") ?? ""
+        s.kernel = std.sys.Env.var("OS") ?? "Windows"
+    }
+}
+
+fn read_windows_procs(mut s: Sample) needs { WinSys } {
+    if std.os.target() is .Windows {
+        let snap = WinSys.snapshot(2, 0)
+        if snap == std.u64.MAX { return }
+        let entry: [u8; 568] = [0; 568]
+        entry[0] = 56
+        entry[1] = 2
+        let more = WinSys.first_process(snap, mut entry)
+        while more != 0 {
+            let p = Proc {
+                pid: le32(entry, 8),
+                name: utf16_at(entry, 44, 260),
+                ppid: le32(entry, 32),
+                threads: le32(entry, 28),
+                state: "-",
+            }
+            let handle = WinSys.open_process(0x1000, 0, p.pid.to_u32())
+            if handle != 0 {
+                let created: [u8; 8] = [0; 8]
+                let exited: [u8; 8] = [0; 8]
+                let kernel: [u8; 8] = [0; 8]
+                let user: [u8; 8] = [0; 8]
+                if WinSys.process_times(handle, mut created, mut exited, mut kernel, mut user) != 0 {
+                    // 100 ns units to centiseconds.
+                    p.ticks = (le64(kernel, 0) + le64(user, 0)) / 100_000
+                }
+                let counters: [u8; 72] = [0; 72]
+                counters[0] = 72
+                if WinSys.process_memory(handle, mut counters, 72) != 0 { p.rss = le64(counters, 16) }
+                let _ = WinSys.close_handle(handle)
+            }
+            if p.pid != 0 { s.procs.push(move p) }
+            more = WinSys.next_process(snap, mut entry)
+        }
+        let _ = WinSys.close_handle(snap)
+    }
+}
+
+/// `MIB_IFTABLE`: a count, then 860-byte rows. Loopback (type 24) is left out.
+pub fn parse_if_table(b: [u8]) -> Vec<NetIf> {
+    let out: Vec<NetIf> = []
+    let rows = le32(b, 0)
+    for i in 0..rows {
+        let at = 4 + i * 860
+        if at + 860 > b.len() { break }
+        let kind = le32(b, at + 516)
+        let rx = le32(b, at + 552)
+        let tx = le32(b, at + 576)
+        if kind == 24 || (rx == 0 && tx == 0) { continue }
+        let length = std.num.min(le32(b, at + 600), 40)
+        let name = ""
+        for c in 0..length {
+            let byte = b[at + 604 + c]
+            if byte == 0 { break }
+            name.push(std.text.from_scalar(if byte < 128 { byte.to_u32() } else { '?' }))
+        }
+        // Filter drivers repeat an adapter's counters under a longer name.
+        let repeat = false
+        for n in out {
+            if n.rx == rx && n.tx == tx { repeat = true }
+        }
+        if !repeat { out.push(NetIf { name, rx, tx, up: le32(b, at + 544) >= 4 }) }
+    }
+    out
+}
+
+fn read_windows_nets(mut s: Sample) needs { WinSys } {
+    if std.os.target() is .Windows {
+        let table: Vec<u8> = Vec.filled(65536, 0u8)
+        let size = 65536u32
+        if WinSys.interface_table(mut table.items.slice_mut(0, 65536), mut size, 0) == 0 {
+            s.nets = parse_if_table(table.view_of())
+        }
+    }
+}
+
+/// `netstat -ano`: listening TCP and bound UDP sockets with their owning process id.
+pub fn parse_netstat_windows(text: str, procs: Vec<Proc>) -> Vec<Port> {
+    let out: Vec<Port> = []
+    for line in text.split("\n") {
+        let w = words(line.replace("\r", ""))
+        if w.len() < 4 { continue }
+        let tcp = w[0] == "TCP"
+        if !tcp && w[0] != "UDP" { continue }
+        if tcp && (w.len() < 5 || w[3] != "LISTENING") { continue }
+        let local = w[1].split(":")
+        if local.len() < 2 { continue }
+        let port = num(local[local.len() - 1])
+        let address = address_of(w[1])
+        let pid = num(w[w.len() - 1])
+        let owner = "${pid}"
+        for p in procs {
+            if p.pid == pid { owner = "${p.name} (${pid})" }
+        }
+        let proto = if tcp { "tcp" } else { "udp" }
+        out.push(Port { proto: proto.clone(), port, address, inode: 0, owner })
+    }
+    out
+}
+
+/// Who can reach a `host:port` socket address.
+pub fn address_of(local: str) -> str {
+    if local.starts_with("0.0.0.0") || local.starts_with("[::]") || local.starts_with("*") {
+        "all interfaces"
+    } else if local.starts_with("127.") || local.starts_with("[::1]") || local.starts_with("localhost") {
+        "localhost"
+    } else {
+        "one address"
+    }
+}
