@@ -40,7 +40,10 @@ try {
     # A download that does not match its checksum changes nothing.
     Add-Content "$release\vitals-windows-x64.zip" 'junk'
     $hash = (Get-FileHash $exe).Hash
+    # Windows PowerShell turns redirected error output into its own failure under 'Stop'.
+    $ErrorActionPreference = 'Continue'
     $said = & $exe update *>&1 | Out-String
+    $ErrorActionPreference = 'Stop'
     Write-Host $said
     Expect ($LASTEXITCODE -ne 0 -and (Get-FileHash $exe).Hash -eq $hash) 'a tampered download is refused'
 
