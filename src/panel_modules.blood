@@ -1,0 +1,88 @@
+/// The node_modules tab: every `node_modules` folder of the scan, and which to delete.
+namespace vitals
+
+pub fn age(days: u64) -> str {
+    if days == UNKNOWN_AGE { "" } else if days == 0 { "today" } else if days < 60 { "${days}d" } else if days < 730 { "${days / 30}mo" } else { "${days / 365}y" }
+}
+
+/// The `node_modules` folders, each named after the project that holds it.
+pub fn paint_modules(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect) {
+    if a.scanning || !a.has_tree {
+        paint_scanning(mut g, a, t, outer)
+        return
+    }
+    let total = 0u64
+    for n in a.mods { total += a.tree.nodes[n].size }
+    let ticked = 0u64
+    for n in a.marked { ticked += a.tree.nodes[n].size }
+    let whole = human(total)
+    let note = "${whole} in ${a.mods.len()}"
+    if a.marked.len() > 0 {
+        let h = human(ticked)
+        note = "${a.marked.len()} marked, ${h} of ${whole}"
+    }
+    if a.freed > 0 {
+        let h = human(a.freed)
+        note.push(" · freed ${h}")
+    }
+    if a.removing > 0 { note.push(" · deleting ${a.removing}…") }
+    // A stopped scan has only seen part of each folder.
+    if a.tree.truncated { note.push(" · INCOMPLETE SCAN, sizes are low") }
+    let r = card(mut g, t, outer, 0xF0399, "node_modules", note, t.accent)
+    if r.h < 2 { return }
+    if a.mods.len() == 0 {
+        let _ = put(mut g, r.x, r.y, r.w, "no node_modules folders under ${a.tree.root}", ink(t.dim, t.panel))
+        return
+    }
+
+    let bar_w = if r.w >= 100 { 20u64 } else if r.w >= 76 { 10 } else { 0 }
+    let tail = bar_w + 28
+
+    // Column titles, which also sort when clicked.
+    let size_x = r.x + r.w - bar_w - 11
+    let age_x = size_x - 8
+    let _ = put(mut g, r.x + 2, r.y, r.w - 2, "project", ink(t.dim, t.panel))
+    if r.w > tail {
+        let changed = if a.by_age { "changed▾" } else { "changed" }
+        let sized = if a.by_age { "size" } else { "size▾" }
+        put_right(mut g, age_x, age_x + 8, r.y, changed, ink(if a.by_age { t.accent } else { t.dim }, t.panel))
+        put_right(mut g, size_x, size_x + 10, r.y, sized, ink(if a.by_age { t.dim } else { t.accent }, t.panel))
+        a.headers.push((box_at(age_x, r.y, 8, 1), 1))
+        a.headers.push((box_at(size_x, r.y, 10, 1), 0))
+    }
+
+    let list = box_at(r.x, r.y + 1, r.w, r.h - 1)
+    a.modules.fit(a.mods.len(), list.h)
+    a.list_area = list
+    let top = 1u64
+    for n in a.mods { top = std.num.max(top, a.tree.nodes[n].size) }
+    for line in 0..list.h {
+        let at = a.modules.offset + line
+        if at >= a.mods.len() { break }
+        let n = a.mods[at]
+        let y = list.y + line
+        let chosen = at == a.modules.selected
+        let zebra = if line % 2 == 1 { mix(t.panel, t.track, 2, 5) } else { t.panel }
+        let bg = if chosen { t.select } else { zebra }
+        fill(mut g, box_at(r.x - 1, y, r.w + 2, 1), bg)
+        if chosen { dot(mut g, r.x - 1, y, 0x258C, ink(t.accent, bg)) }
+
+        let ticked_row = a.marked.contains(n)
+        dot(mut g, r.x, y, if ticked_row { 0x25CF } else { 0x25CB }, ink(if ticked_row { t.bad } else { t.dim }, bg))
+        if r.w <= tail { continue }
+        let found = module_at(a.tree, n)
+        let busy = a.removing > 0 && a.doomed.any { d => d.1 == n }
+        let tag = if busy { "deleting" } else if found.careful { "careful" } else { "" }
+        let room = r.w - tail - (if tag.len() > 0 { width(tag) + 2 } else { 0 })
+        let project = path_of(a.tree, a.tree.nodes[n].parent)
+        let shown = if project == a.home { "~" } else if a.home.len() > 1 && project.starts_with("${a.home}/") { "~${project[a.home.len()..project.len()]}" } else { project }
+        let label = keep_end(shown, room)
+        let used = put(mut g, r.x + 2, y, room, label, if chosen { strong(t.title, bg) } else { ink(t.text, bg) })
+        if tag.len() > 0 { let _ = put(mut g, r.x + 4 + used, y, width(tag), tag, ink(if busy { t.accent } else { t.warn }, bg)) }
+
+        put_right(mut g, age_x, age_x + 8, y, age(found.days), ink(t.dim, bg))
+        let size = human(a.tree.nodes[n].size)
+        put_right(mut g, size_x, size_x + 10, y, size, strong(t.title, bg))
+        if bar_w > 0 { meter(mut g, t, size_x + 11, y, bar_w, ratio(a.tree.nodes[n].size, top), t.accent, series(t, at), bg) }
+    }
+}

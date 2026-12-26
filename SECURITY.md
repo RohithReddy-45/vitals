@@ -8,7 +8,7 @@ Worth knowing:
 
 - vitals reads system files and runs the system's own tools (`df`, `gio`, `ps`, `netstat` and
   similar). It makes no network connections of its own.
-- It can send signals to processes and move files to the trash, both only after a confirmation.
+- It can send signals to processes and move files to the trash, and delete `node_modules` folders for good, all only after a confirmation.
 - Blood, the language it is built with, is pre-alpha.
 
 Only the latest release is supported.

@@ -26,6 +26,8 @@ with made-up files).
 - **Space explorer** that shows which folders and files take the room: a sorted tree beside a
   treemap, the largest files, usage by file type, and folders that can usually be rebuilt
   (`node_modules`, `target`, caches).
+- **`node_modules` cleanup**: every one under a folder, with its size and how long the project has
+  been untouched. Mark the ones you do not need and delete them.
 - **Processes** you can filter, sort by clicking a column title, terminate or kill.
 - **Per-panel detail** for CPU, memory, disks, network (with listening ports) and sensors.
 - **20 themes** with a live preview, mouse support, and an optional transparent background.
@@ -78,9 +80,10 @@ are static and do not.
 ```sh
 vitals                    # open the monitor
 vitals ~/Projects         # open the space explorer on a folder
+vitals --node-modules     # find node_modules under the current folder (or one you name)
 vitals --theme nord       # start with a theme (--themes lists them)
 vitals --plain            # no Nerd Font icons
-vitals --dump 5 ~         # print one panel as text and exit (panels 1-8, --size 140x40)
+vitals --dump 5 ~         # print one panel as text and exit (panels 1-9, --size 140x40)
 vitals --help
 ```
 
@@ -89,7 +92,7 @@ A truecolor terminal with a [Nerd Font](https://www.nerdfonts.com) looks best. W
 
 ## Panels and keys
 
-`1` Dashboard · `2` CPU · `3` Memory · `4` Disks · `5` Space · `6` Network · `7` Processes · `8` Sensors
+`1` Dashboard · `2` CPU · `3` Memory · `4` Disks · `5` Space · `6` Network · `7` Processes · `8` Sensors · `9` node_modules
 
 | Key | Action |
 |---|---|
@@ -123,8 +126,32 @@ On the dashboard, clicking the CPU or Memory card sorts the process list by it.
 | `esc` | Stop a scan and show what was found |
 | `d` | Move to trash |
 
-Signals and trash always ask for confirmation. Trash only accepts items inside your home folder,
-and nothing is deleted permanently, so the space frees when you empty the trash.
+Signals, trash and deleting always ask for confirmation. Trash only accepts items inside your home
+folder, and the space frees when you empty the trash.
+
+**node_modules**
+
+Panel `9` lists the outermost `node_modules` folders in the scan. "Changed" is how long ago a file in
+the project around it was last edited.
+
+| Key | Action |
+|---|---|
+| `space`, or click the circle | Mark or unmark |
+| `a` | Mark every project's folder, or clear the marks |
+| `x` | Delete the marked folders, or the selected one |
+| `s`, or click a column title | Sort by size or by longest untouched |
+| `enter`, `→` | Show the project in the Space tree; `←` there brings you back |
+| `d` | Move to trash |
+| `esc` | Stop after the folder being deleted |
+
+`x` is the one thing in vitals that **deletes for good**: nothing goes to the trash, and you reinstall
+with your package manager to get it back. Links inside are removed without being followed.
+
+Folders marked **careful** may belong to an installed program rather than a project of yours, such as
+editor extensions and global packages (anything in a hidden or system folder, or with no
+`package.json` beside it). `a` skips them; deleting one can break that program. With pnpm, files are
+shared with its store, so you may get back less than the size shown. Deleting for good is not
+available on Windows yet, and has only been tried on Linux.
 
 ## Themes
 
@@ -198,7 +225,10 @@ Mod+Escape { spawn "kitty" "--class" "vitals" "-e" "vitals"; }
 
 Measured on an 8-thread laptop with about 500 processes at the default 2 s refresh: 0.7% to 1% of
 one core and about 4 MB of memory, with a short burst at each refresh. A scanned tree stays in
-memory until you rescan, roughly 80 MB for 500,000 files.
+memory until you rescan, roughly 110 MB for 500,000 files.
+
+Scanning reads folders on four threads, so for a few seconds it uses a couple of cores. On the same
+laptop, with the disk cache warm, 3.7 million files take about 8 seconds.
 
 ## Building for other systems
 

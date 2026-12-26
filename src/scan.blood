@@ -28,6 +28,7 @@ pub struct Tree {
     nodes: Vec<Node> = []
     largest: Vec<u64> = []
     cleanup: Vec<u64> = []
+    modules: Vec<Module> = []
     kinds: Vec<Kind> = []
     errors: u64 = 0
     mounts: u64 = 0
@@ -80,7 +81,7 @@ pub fn parse_mounts(text: str) -> Vec<MountPoint> {
     out
 }
 
-fn within(path: str, dir: str) -> bool {
+pub fn within(path: str, dir: str) -> bool {
     if dir == "/" || path == dir { return true }
     path.starts_with(dir) && path.len() > dir.len() && path.byte(dir.len()) == '/'
 }
@@ -188,7 +189,29 @@ priv fn keep_largest(mut t: Tree, at: u64) {
     if t.largest.len() > LARGEST_KEPT { t.largest.truncate(LARGEST_KEPT) }
 }
 
-/// Lists one directory into `t`, appending its children to the end of `t.nodes`.
+/// Folders are listed this many at a time, shared among `LANES` threads. Four get most of the
+/// speed of a disk walk without taking the whole machine.
+pub const BATCH: u64 = 1024
+pub const LANES: u64 = 4
+
+/// One directory entry as read from the disk.
+priv struct Entry {
+    name: str
+    is_dir: bool
+    is_file: bool
+    /// Allocated bytes.
+    size: u64 = 0
+    /// A `device:inode` key when other names may share the blocks.
+    shared: str = ""
+}
+
+priv struct Listing {
+    entries: Vec<Entry> = []
+    errors: u64 = 0
+    /// The folder itself could not be read.
+    refused: bool = false
+}
+
 /// Allocated bytes, and a `device:inode` key when other names may share them.
 priv fn measure(dir: std.os.DirFd, name: str, is_dir: bool) -> Option<(u64, str)> needs { std.os.Libc } {
     match (try std.os.DirFd.fstatat(dir, name, std.os.AT_SYMLINK_NOFOLLOW)) {
@@ -205,76 +228,79 @@ priv fn measure(dir: std.os.DirFd, name: str, is_dir: bool) -> Option<(u64, str)
     }
 }
 
-priv fn scan_dir(
-    mut t: Tree, at: u64, path: str, mounts: Vec<MountPoint>, home: str, mut links: Set<str>, prog: Progress, fold_after: u64,
-) needs { std.sys.Fs, std.os.Libc } {
-    let entries = try { std.sys.Fs.list(path)? } catch {
-        std.sys.IoError { .. } => {
-            t.errors += 1
-            t.nodes[at].skipped = true
-            return
-        }
-    }
-    if std.os.target() is .Windows {
-        fill_dir(mut t, at, path, entries, mounts, home, mut links, prog, fold_after)
-    } else {
-        try {
-            let dir = std.os.DirFd.open_dir(path)?
-            defer std.os.DirFd.close_quiet(move dir)
-            fill_dir_at(mut t, at, path, dir, entries, mounts, home, mut links, prog, fold_after)
-        } catch {
-            std.os.Errno { .. } => {
-                t.errors += 1
-                t.nodes[at].skipped = true
+/// The POSIX reading: real block usage.
+priv fn list_blocks(path: str) -> Listing needs { std.os.Libc } {
+    let out = Listing {}
+    try {
+        let dir = std.os.DirFd.open_dir(path)?
+        defer std.os.DirFd.close_quiet(move dir)
+        for e in std.os.DirFd.list_dir(dir)? {
+            let is_dir = e.kind is .Dir
+            if measure(dir, e.name, is_dir) is .Some(found) {
+                out.entries.push(Entry { name: e.name.clone(), is_dir, is_file: e.kind is .File, size: found.0, shared: found.1.clone() })
+            } else {
+                out.errors += 1
             }
         }
+    } catch {
+        std.os.Errno { .. } => { out.refused = true }
     }
+    // By name, so equal sizes keep one order and a hard link is always counted in the same place.
+    out.entries.sort_by { a, b => a.name.cmp(b.name) }
+    out
 }
 
-/// The POSIX walk: real block usage, with hard links counted once.
-priv fn fill_dir_at(
-    mut t: Tree, at: u64, path: str, dir: std.os.DirFd, entries: Vec<std.sys.DirEntry>, mounts: Vec<MountPoint>, home: str,
-    mut links: Set<str>, prog: Progress, fold_after: u64,
-) needs { std.os.Libc } {
-    t.nodes[at].first = t.nodes.len()
-    let small = Small {}
-    for e in entries {
-        if t.nodes.len() >= NODE_LIMIT {
-            t.truncated = true
-            break
-        }
-        let is_dir = e.kind is .Dir
-        if measure(dir, e.name, is_dir) is .Some(found) {
-            let size = found.0
-            if found.1.len() > 0 && !links.insert(found.1.clone()) { size = 0 }
-            add_entry(mut t, at, path, e, size, mounts, home, prog, fold_after, mut small)
-        } else {
-            t.errors += 1
+/// The portable reading, used on Windows: file lengths rather than allocated blocks.
+priv fn list_lengths(path: str) -> Listing needs { std.sys.Fs } {
+    let out = Listing {}
+    let entries = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { .. } => {
+            out.refused = true
+            return out
         }
     }
-    close_small(mut t, at, small)
-}
-
-/// The portable walk, used on Windows: file lengths rather than allocated blocks.
-priv fn fill_dir(
-    mut t: Tree, at: u64, path: str, entries: Vec<std.sys.DirEntry>, mounts: Vec<MountPoint>, home: str,
-    mut links: Set<str>, prog: Progress, fold_after: u64,
-) needs { std.sys.Fs } {
-    t.nodes[at].first = t.nodes.len()
-    let small = Small {}
+    let sep = if path.ends_with("/") { "" } else { "/" }
     for e in entries {
-        if t.nodes.len() >= NODE_LIMIT {
-            t.truncated = true
-            break
-        }
-        let sep = if path.ends_with("/") { "" } else { "/" }
         match (try std.sys.Fs.lstat("${path}${sep}${e.name}")) {
             .Ok(st) => {
                 let size = if e.kind is .File { st.len } else { 0 }
-                add_entry(mut t, at, path, e, size, mounts, home, prog, fold_after, mut small)
+                out.entries.push(Entry { name: e.name.clone(), is_dir: e.kind is .Dir, is_file: e.kind is .File, size })
             }
-            .Err(_) => { t.errors += 1 }
+            .Err(_) => { out.errors += 1 }
         }
+    }
+    out
+}
+
+priv fn list_folders(paths: Vec<str>) -> Vec<Listing> needs { std.sys.Fs, std.os.Libc } {
+    let out: Vec<Listing> = []
+    for path in paths {
+        out.push(if std.os.target() is .Windows { list_lengths(path) } else { list_blocks(path) })
+    }
+    out
+}
+
+/// Appends one folder's entries to the end of `t.nodes`, as the children of `at`.
+priv fn add_listing(
+    mut t: Tree, at: u64, path: str, listing: Listing, mounts: Vec<MountPoint>, home: str,
+    mut links: Set<str>, prog: Progress, fold_after: u64,
+) {
+    t.errors += listing.errors
+    if listing.refused {
+        t.errors += 1
+        t.nodes[at].skipped = true
+        return
+    }
+    t.nodes[at].first = t.nodes.len()
+    let small = Small {}
+    for e in listing.entries {
+        if t.nodes.len() >= NODE_LIMIT {
+            t.truncated = true
+            break
+        }
+        // Hard links are counted once, under whichever name is met first.
+        let size = if e.shared.len() > 0 && !links.insert(e.shared.clone()) { 0 } else { e.size }
+        add_entry(mut t, at, path, e, size, mounts, home, prog, fold_after, mut small)
     }
     close_small(mut t, at, small)
 }
@@ -286,10 +312,10 @@ priv struct Small {
 }
 
 priv fn add_entry(
-    mut t: Tree, at: u64, path: str, e: std.sys.DirEntry, allocated: u64, mounts: Vec<MountPoint>, home: str,
+    mut t: Tree, at: u64, path: str, e: Entry, allocated: u64, mounts: Vec<MountPoint>, home: str,
     prog: Progress, fold_after: u64, mut small: Small,
 ) {
-    let is_dir = e.kind is .Dir
+    let is_dir = e.is_dir
     let size = allocated
     let skipped = false
     if is_dir {
@@ -311,7 +337,7 @@ priv fn add_entry(
     if !is_dir {
         let _ = prog.files.fetch_add(1, std.sync.Ordering.Relaxed)
         let _ = prog.bytes.fetch_add(size, std.sync.Ordering.Relaxed)
-        if e.kind is .File {
+        if e.is_file {
             let k = kind_of(e.name)
             t.kinds[k].size += size
             t.kinds[k].files += 1
@@ -338,7 +364,7 @@ pub fn parse_mount_command(text: str) -> Vec<MountPoint> {
     out
 }
 
-fn mount_table() -> Vec<MountPoint> needs { std.sys.Fs, std.sys.Process } {
+pub fn mount_table() -> Vec<MountPoint> needs { std.sys.Fs, std.sys.Process } {
     if std.os.target() is .Windows { return [] }
     if std.os.target() is .MacOs { return parse_mount_command(output_of("mount", [])) }
     parse_mounts(std.sys.Fs.read_text("/proc/self/mounts") ?? "")
@@ -360,11 +386,15 @@ fn own_size(path: str) -> u64 needs { std.os.Libc } {
 }
 
 /// Walks `root`, returning allocated sizes (not apparent file lengths).
-pub fn scan(root: str, prog: Progress) -> Tree needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+pub fn scan(
+    root: str, prog: Progress,
+) -> Tree needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
     scan_folding(root, prog, FOLD_AFTER)
 }
 
-pub fn scan_folding(root: str, prog: Progress, fold_after: u64) -> Tree needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+pub fn scan_folding(
+    root: str, prog: Progress, fold_after: u64,
+) -> Tree needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
     let started = std.perf.now_ns()
     let t = Tree { root: root.clone() }
     for name in kind_names() { t.kinds.push(Kind { name: name.clone() }) }
@@ -373,17 +403,29 @@ pub fn scan_folding(root: str, prog: Progress, fold_after: u64) -> Tree needs { 
     let home = source_of(mounts, root)
     let links: Set<str> = Set.new()
 
+    // Folders are read in parallel but added in the order a single walk would take, so the
+    // result does not depend on which thread finished first.
     let at = 0u64
     while at < t.nodes.len() {
         if prog.cancel.load(std.sync.Ordering.Relaxed) {
             t.truncated = true
             break
         }
-        if t.nodes[at].dir && !t.nodes[at].skipped {
-            let path = path_of(t, at)
-            scan_dir(mut t, at, path, mounts, home, mut links, prog, fold_after)
+        let ids: Vec<u64> = []
+        let lanes: Vec<Vec<str>> = []
+        for _ in 0..LANES { lanes.push([]) }
+        while at < t.nodes.len() && ids.len() < BATCH {
+            if t.nodes[at].dir && !t.nodes[at].skipped {
+                lanes[ids.len() % LANES].push(path_of(t, at))
+                ids.push(at)
+            }
+            at += 1
         }
-        at += 1
+        let read = std.tasks.par_map(lanes, list_folders)
+        for i in 0..ids.len() {
+            let path = path_of(t, ids[i])
+            add_listing(mut t, ids[i], path, read[i % LANES][i / LANES], mounts, home, mut links, prog, fold_after)
+        }
     }
 
     // Children follow parents, so one backward pass totals every directory.
@@ -412,6 +454,9 @@ pub fn scan_folding(root: str, prog: Progress, fold_after: u64) -> Tree needs { 
     order.sort_by { a, b => b.0.cmp(a.0) }
     t.cleanup.clear()
     for pair in order { t.cleanup.push(pair.1) }
+
+    let now = std.sys.Clock.wall().ns
+    t.modules = find_modules(t, if now > 0 { now.to_u64() / 1_000_000_000 } else { 0 })
 
     t.millis = (std.perf.now_ns() - started) / 1_000_000
     t

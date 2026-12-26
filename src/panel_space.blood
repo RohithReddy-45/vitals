@@ -101,7 +101,7 @@ fn paint_treemap(mut g: terminal.Grid, a: App, t: Theme, outer: Rect) {
 }
 
 /// Long paths keep their end, which is the part that identifies the file.
-fn keep_end(label: str, room: u64) -> str {
+pub fn keep_end(label: str, room: u64) -> str {
     if width(label) <= room || room < 2 { return label.clone() }
     let skip = width(label) - room + 1
     let seen = 0u64
@@ -188,8 +188,8 @@ fn paint_types(mut g: terminal.Grid, a: App, t: Theme, outer: Rect) {
 }
 
 /// A turning ring with the running totals while the disk is walked.
-fn paint_scanning(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
-    let r = card(mut g, t, body, 0xF024B, "space", "", t.accent)
+pub fn paint_scanning(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
+    let r = card(mut g, t, body, 0xF024B, if a.tab == TAB_MODULES { "node_modules" } else { "space" }, "", t.accent)
     if r.h < 5 { return }
     if !a.scanning {
         put_center(mut g, r.x, r.w, r.y + r.h / 2, "press r to scan ${a.home}", strong(t.accent, t.panel))

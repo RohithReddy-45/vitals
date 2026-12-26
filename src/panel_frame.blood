@@ -10,7 +10,8 @@ pub fn tab_icon(i: u64) -> u32 {
         4 => 0xF024B,
         5 => 0xF06F3,
         6 => 0xF0493,
-        _ => 0xF050F,
+        7 => 0xF050F,
+        _ => 0xF0399,
     }
 }
 
@@ -31,6 +32,7 @@ priv fn paint_header(mut g: terminal.Grid, mut a: App, t: Theme, cols: u64) {
     let full = 0u64
     for i in 0..TAB_COUNT { full += width(tab_name(i)) + 5 }
     let long = x + full < cols
+    let gap = if cols < 80 { 1u64 } else { 2 }
     for i in 0..TAB_COUNT {
         let mark = icon(t, tab_icon(i))
         let number = "${i + 1}"
@@ -47,7 +49,7 @@ priv fn paint_header(mut g: terminal.Grid, mut a: App, t: Theme, cols: u64) {
             x += put(mut g, x, 0, cols - x, name, ink(t.text, t.bg))
         }
         a.tabs.push(box_at(start, 0, std.num.max(x - start, 1), 1))
-        x += 2
+        x += gap
     }
     let up = duration(a.data.uptime)
     let every = seconds(a.interval_ms)
@@ -70,11 +72,16 @@ priv fn hints(a: App) -> Vec<(str, str)> {
     if a.tab == TAB_PROC {
         return [("↑↓", "select"), ("s", "sort"), ("/", "filter"), ("x", "terminate"), ("K", "kill"), ("?", "help"), ("q", "quit")]
     }
+    if a.tab == TAB_MODULES {
+        if a.scanning { return [("esc", "stop scan"), ("q", "quit")] }
+        return [("space", "mark"), ("a", "all"), ("x", "delete"), ("d", "trash"), ("s", "sort"), ("enter", "open"), ("r", "rescan"), ("?", "help"), ("q", "quit")]
+    }
     if a.tab == TAB_SPACE {
         if a.scanning { return [("esc", "stop scan"), ("q", "quit")] }
-        return [("→", "open"), ("←", "back"), ("v", "view"), ("d", "trash"), ("r", "rescan"), ("~", "home"), ("/", "root"), ("?", "help"), ("q", "quit")]
+        let back = if a.came_from is .Some(opened) && opened == a.at { "back to node_modules" } else { "back" }
+        return [("→", "open"), ("←", back), ("v", "view"), ("d", "trash"), ("r", "rescan"), ("~", "home"), ("/", "root"), ("?", "help"), ("q", "quit")]
     }
-    [("1-8", "panels"), ("tab", "next"), ("space", "pause"), ("+/-", "speed"), ("T", "themes"), ("b", "transparency"), ("?", "help"), ("q", "quit")]
+    [("1-9", "panels"), ("tab", "next"), ("space", "pause"), ("+/-", "speed"), ("T", "themes"), ("b", "transparency"), ("?", "help"), ("q", "quit")]
 }
 
 priv fn paint_footer(mut g: terminal.Grid, a: App, t: Theme, cols: u64, row: u64) {
@@ -99,9 +106,9 @@ priv fn dialog(mut g: terminal.Grid, t: Theme, cols: u64, rows: u64, w: u64, h: 
 }
 
 priv fn paint_help(mut g: terminal.Grid, t: Theme, cols: u64, rows: u64) {
-    let r = dialog(mut g, t, cols, rows, 66, 23, "keys", t.accent)
+    let r = dialog(mut g, t, cols, rows, 66, 25, "keys", t.accent)
     let keys: Vec<(str, str)> = [
-        ("1 - 8", "open a panel (or click its name)"),
+        ("1 - 9", "open a panel (or click its name)"),
         ("tab / shift-tab", "next / previous panel"),
         ("space", "pause"),
         ("+ / -", "refresh faster / slower"),
@@ -113,7 +120,9 @@ priv fn paint_help(mut g: terminal.Grid, t: Theme, cols: u64, rows: u64) {
         ("x / K", "processes: terminate / kill"),
         ("enter or →", "space: open folder"),
         ("backspace or ←", "space: go up"),
-        ("v", "space: tree, largest, types, cleanup"),
+        ("v", "space: next view"),
+        ("space / a", "node_modules: mark one / all"),
+        ("x / s", "node_modules: delete for good / sort"),
         ("d", "space: move to trash"),
         ("r", "space: rescan"),
         ("~", "space: scan home"),
@@ -132,6 +141,7 @@ priv fn paint_confirm(mut g: terminal.Grid, a: App, t: Theme, cols: u64, rows: u
     let title = ""
     let first = ""
     let second = ""
+    let third = ""
     match a.confirm {
         .None => return,
         .Signal { pid, name, signal } => {
@@ -145,11 +155,22 @@ priv fn paint_confirm(mut g: terminal.Grid, a: App, t: Theme, cols: u64, rows: u
             let h = human(size)
             second = "${h}. Restore it from the trash; space frees when emptied."
         }
+        .Remove { size, careful } => {
+            title = "delete for good"
+            first = if a.doomed.len() == 1 { a.doomed[0].0.clone() } else { "${a.doomed.len()} node_modules folders" }
+            let h = human(size)
+            second = "${h}. Not moved to the trash; reinstall to get it back."
+            if careful > 0 {
+                third = if a.doomed.len() == 1 { "Careful: an installed program may need this." } else { "Careful: ${careful} may belong to installed programs." }
+            }
+        }
     }
-    let r = dialog(mut g, t, cols, rows, std.num.max(std.num.min(width(first) + 6, 90), 70), 7, title, t.bad)
-    let _ = put(mut g, r.x, r.y, r.w, first, strong(t.title, t.panel))
+    let tall = if third.len() > 0 { 8u64 } else { 7 }
+    let r = dialog(mut g, t, cols, rows, std.num.max(std.num.min(width(first) + 6, 90), 70), tall, title, t.bad)
+    let _ = put(mut g, r.x, r.y, r.w, keep_end(first, r.w), strong(t.title, t.panel))
     let _ = put(mut g, r.x, r.y + 1, r.w, second, ink(t.text, t.panel))
-    let _ = put(mut g, r.x, r.y + 3, r.w, "y confirm    any other key cancels", ink(t.warn, t.panel))
+    let _ = put(mut g, r.x, r.y + 2, r.w, third, strong(t.bad, t.panel))
+    let _ = put(mut g, r.x, r.y + r.h - 1, r.w, "y confirm    any other key cancels", ink(t.warn, t.panel))
 }
 
 /// Every theme by name with its colours, previewed live behind the list.
@@ -217,7 +238,8 @@ pub fn paint(mut g: terminal.Grid, mut a: App, cols: u64, rows: u64) {
         4 => paint_space(mut g, mut a, t, body),
         5 => paint_network(mut g, a, t, body),
         6 => paint_processes(mut g, mut a, t, body),
-        _ => paint_sensors(mut g, a, t, body),
+        7 => paint_sensors(mut g, a, t, body),
+        _ => paint_modules(mut g, mut a, t, body),
     }
     paint_footer(mut g, a, t, cols, rows - 1)
     if a.help { paint_help(mut g, t, cols, rows) }

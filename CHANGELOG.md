@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.2.0 (2026-12-26)
+
+- A `node_modules` panel, and `--node-modules` to open it: sizes, how long each project has
+  been untouched, and deleting one or many for good (Linux and macOS; never yet run on a Mac).
+- Scanning reads folders in parallel: about a third less waiting on a warm disk, or better.
+- Fixed process memory being under-reported on ARM kernels with 16 or 64 KiB pages.
+
+## 0.1.0 (2026-12-26)
 
 First version.
 

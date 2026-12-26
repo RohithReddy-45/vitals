@@ -1,0 +1,120 @@
+/// `node_modules` folders: which ones a scan found, how stale their projects are, and removing
+/// them for good.
+namespace vitals
+
+pub const MODULES: str = "node_modules"
+
+/// Files looked at in each project to find its newest change.
+pub const AGE_LOOKS: u64 = 2000
+
+pub const UNKNOWN_AGE: u64 = 1_000_000
+
+pub struct Module {
+    node: u64
+    /// Days since anything in the project around it changed.
+    days: u64 = UNKNOWN_AGE
+    /// Looks like part of an installed program rather than a project you work on.
+    careful: bool = false
+}
+
+/// Whether `dir`, the folder holding a `node_modules`, is somewhere programs install themselves.
+pub fn installed_place(dir: str) -> bool {
+    for part in dir.split("/") {
+        if part.len() > 1 && part.starts_with(".") { return true }
+        if part == "AppData" || part == "Library" || part.ends_with(".app") || part.starts_with("Program Files") { return true }
+    }
+    let whole = "${dir}/"
+    whole.starts_with("/usr/") || whole.starts_with("/opt/") || whole.starts_with("/nix/") || whole.starts_with("/snap/")
+}
+
+/// Seconds since 1970 of the newest change among the project's own files; 0 if there are none.
+priv fn newest_change(t: Tree, project: u64) -> u64 needs { std.sys.Fs } {
+    let newest = 0u64
+    let queue: Vec<u64> = [project]
+    let at = 0u64
+    let looked = 0u64
+    while at < queue.len() && looked < AGE_LOOKS {
+        let dir = queue[at]
+        at += 1
+        let from = t.nodes[dir].first
+        for i in from..from + t.nodes[dir].count {
+            if looked >= AGE_LOOKS { break }
+            // Installed packages and editor or tool state say nothing about the work itself.
+            if t.nodes[i].folded || t.nodes[i].name == MODULES || t.nodes[i].name.starts_with(".") { continue }
+            looked += 1
+            if t.nodes[i].dir {
+                queue.push(i)
+                continue
+            }
+            match (try std.sys.Fs.lstat(path_of(t, i))) {
+                .Ok(st) => {
+                    if st.modified.ns > 0 { newest = std.num.max(newest, st.modified.ns.to_u64() / 1_000_000_000) }
+                }
+                .Err(_) => {}
+            }
+        }
+    }
+    newest
+}
+
+/// The outermost `node_modules` folders of a scanned tree. `now` is in seconds since 1970.
+pub fn find_modules(t: Tree, now: u64) -> Vec<Module> needs { std.sys.Fs } {
+    let out: Vec<Module> = []
+    let inside: Vec<bool> = Vec.filled(t.nodes.len(), false)
+    for i in 1..t.nodes.len() {
+        let parent = t.nodes[i].parent
+        let named = t.nodes[i].dir && t.nodes[i].name == MODULES
+        inside[i] = inside[parent] || named
+        if !named || inside[parent] || t.nodes[i].skipped { continue }
+        let project = path_of(t, parent)
+        let manifest = match (try std.sys.Fs.exists("${project}/package.json")) {
+            .Ok(found) => found,
+            .Err(_) => false,
+        }
+        let newest = newest_change(t, parent)
+        let days = if newest == 0 { UNKNOWN_AGE } else { (now - std.num.min(newest, now)) / 86400 }
+        out.push(Module { node: i, days, careful: !manifest || installed_place(project) })
+    }
+    out
+}
+
+/// The nodes of the modules still there: biggest first, or longest untouched first.
+pub fn module_rows(t: Tree, by_age: bool) -> Vec<u64> {
+    let order: Vec<(u64, u64, u64)> = []
+    for m in t.modules {
+        if t.nodes[m.node].gone { continue }
+        // A project of unknown age goes last, not first.
+        let age = if !by_age || m.days == UNKNOWN_AGE { 0 } else { m.days + 1 }
+        order.push((age, t.nodes[m.node].size, m.node))
+    }
+    order.sort_by { a, b => if a.0 == b.0 { b.1.cmp(a.1) } else { b.0.cmp(a.0) } }
+    let out: Vec<u64> = []
+    for entry in order { out.push(entry.2) }
+    out
+}
+
+pub fn module_at(t: Tree, node: u64) -> Module {
+    for m in t.modules {
+        if m.node == node { return Module { node, days: m.days, careful: m.careful } }
+    }
+    Module { node, careful: true }
+}
+
+/// Deletes a `node_modules` folder and everything in it. Links inside are removed, never
+/// followed. Returns why it could not, or "" when it is gone.
+pub fn remove_modules(path: str, mounts: Vec<MountPoint>) -> str needs { std.sys.Fs } {
+    if !path.ends_with("/${MODULES}") { return "not a node_modules folder" }
+    match (try std.sys.Fs.lstat(path)) {
+        .Ok(st) => {
+            if !(st.kind is .Dir) { return "it is no longer a folder" }
+        }
+        .Err(_) => return "it is no longer there",
+    }
+    for m in mounts {
+        if within(m.dir, path) { return "another filesystem is mounted inside it" }
+    }
+    match (try std.sys.Fs.remove_tree(path)) {
+        .Ok(_) => "",
+        .Err(_) => "some of it could not be deleted (permissions?)",
+    }
+}

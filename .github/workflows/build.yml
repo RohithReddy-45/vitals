@@ -38,6 +38,7 @@ jobs:
         run: |
           for tab in 1 2 3 4 6 7 8; do ./vitals --dump "$tab" --size 130x34; done
           ./vitals --dump 5 --size 130x34 "$PWD"
+          ./vitals --dump 9 --size 130x34 "$PWD"
       - uses: actions/upload-artifact@v7
         with:
           name: vitals-${{ matrix.os }}
@@ -63,6 +64,7 @@ jobs:
         run: |
           foreach ($tab in 1,2,3,4,6,7,8) { ./vitals.exe --dump $tab --size 130x34 }
           ./vitals.exe --dump 5 --size 130x34 $PWD
+          ./vitals.exe --dump 9 --size 130x34 $PWD
       - uses: actions/upload-artifact@v7
         with:
           name: vitals-windows

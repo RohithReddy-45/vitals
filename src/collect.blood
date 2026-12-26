@@ -104,6 +104,8 @@ pub struct Sample {
     battery_permille: u64 = 0
     gpu: str = ""
     at_ns: u64 = 0
+    /// Bytes in a memory page: 4 KiB on most machines, 16 or 64 KiB on some ARM kernels.
+    page: u64 = 4096
     /// When the sensors and battery were last read.
     sensed_ns: u64 = 0
 }
@@ -255,7 +257,7 @@ pub fn parse_df(text: str) -> Vec<Volume> {
 }
 
 /// One `/proc/PID/stat` line. The name may contain spaces and parentheses.
-pub fn parse_pid_stat(text: str) -> Option<Proc> {
+pub fn parse_pid_stat(text: str, page: u64) -> Option<Proc> {
     let open = try { text.find("(")? } catch { std.NotFound { .. } => return .None }
     let close = open
     let at = open
@@ -277,7 +279,7 @@ pub fn parse_pid_stat(text: str) -> Option<Proc> {
         ticks: num(rest[11]) + num(rest[12]),
         threads: num(rest[17]),
         started: num(rest[19]),
-        rss: num(rest[21]) * 4096,
+        rss: num(rest[21]) * page,
     })
 }
 
@@ -363,14 +365,14 @@ fn owner_of(pid: u64, users: Map<u64, str>) -> str needs { std.sys.Fs } {
 
 /// Every process. The command line and owner of one already in `known` are reused, which
 /// saves two file reads per process on every refresh.
-pub fn read_procs(users: Map<u64, str>, known: Vec<Proc>) -> Vec<Proc> needs { std.sys.Fs } {
+pub fn read_procs(users: Map<u64, str>, known: Vec<Proc>, page: u64) -> Vec<Proc> needs { std.sys.Fs } {
     let seen: Map<u64, u64> = Map.new()
     for i in 0..known.len() { seen.insert(known[i].pid, i) }
     let out: Vec<Proc> = []
     for name in list_names("/proc") {
         if name.len() == 0 || name.byte(0) < '0' || name.byte(0) > '9' { continue }
         let line = read_or_empty("/proc/${name}/stat")
-        if parse_pid_stat(line) is .Some(found) {
+        if parse_pid_stat(line, page) is .Some(found) {
             let p = found.clone()
             let cached = false
             if seen.lookup(p.pid) is .Some(i) {
@@ -444,7 +446,28 @@ fn read_gpu() -> str needs { std.sys.Fs } {
     ""
 }
 
+/// The page size the kernel handed this program, from its auxiliary vector: pairs of 8-byte
+/// little-endian words, where key 6 is `AT_PAGESZ`.
+pub fn parse_page_size(auxv: Vec<u8>) -> u64 {
+    let at = 0u64
+    while at + 16 <= auxv.len() {
+        let key = 0u64
+        let value = 0u64
+        for i in 0..8u64 {
+            key += auxv[at + i].to_u64() << (i * 8)
+            value += auxv[at + 8 + i].to_u64() << (i * 8)
+        }
+        if key == 6 && value >= 4096 { return value }
+        at += 16
+    }
+    4096
+}
+
 pub fn read_host(mut s: Sample) needs { std.sys.Fs } {
+    match (try std.sys.Fs.read("/proc/self/auxv")) {
+        .Ok(auxv) => { s.page = parse_page_size(auxv) }
+        .Err(_) => {}
+    }
     s.host = read_or_empty("/proc/sys/kernel/hostname").trim().clone()
     s.kernel = read_or_empty("/proc/sys/kernel/osrelease").trim().clone()
     for line in read_or_empty("/proc/cpuinfo").split("\n") {
@@ -486,7 +509,7 @@ fn read_linux(prev: Sample, mut s: Sample, users: Map<u64, str>) needs { std.sys
         s.nets[i].up = read_or_empty("/sys/class/net/${s.nets[i].name}/operstate").trim() == "up"
     }
     s.disks = parse_diskstats(read_or_empty("/proc/diskstats"))
-    s.procs = read_procs(users, prev.procs)
+    s.procs = read_procs(users, prev.procs, s.page)
 
     let load = words(read_or_empty("/proc/loadavg"))
     if load.len() > 2 { s.load = "${load[0]}  ${load[1]}  ${load[2]}" }
@@ -559,6 +582,7 @@ pub fn take_sample(prev: Sample, users: Map<u64, str>) -> Sample needs { std.sys
     s.host = prev.host.clone()
     s.kernel = prev.kernel.clone()
     s.cpu_model = prev.cpu_model.clone()
+    s.page = prev.page
     s.volumes = prev.volumes.clone()
     s.ports = prev.ports.clone()
     if std.os.target() is .Windows {

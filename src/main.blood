@@ -3,7 +3,7 @@ namespace vitals
 
 /// `df` is a whole process to start, and disks fill slowly.
 /// Kept in step with `package.blood`.
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 pub const VOLUME_EVERY_NS: u64 = 30_000_000_000
 /// Finding port owners opens every descriptor of every process.
@@ -20,6 +20,7 @@ pub struct Options {
     themes: bool = false
     theme: str = ""
     plain: bool = false
+    modules: bool = false
     glass: bool = false
     bad: str = ""
 }
@@ -35,6 +36,7 @@ pub fn parse_options(args: Vec<str>) -> Options {
             "--version" | "-V" => { o.version = true },
             "--themes" => { o.themes = true },
             "--plain" => { o.plain = true },
+            "--node-modules" => { o.modules = true },
             "--see-through" => { o.glass = true },
             "--theme" => {
                 if theme_index(value) is .Some(_) {
@@ -76,9 +78,10 @@ vitals: system monitor and disk space explorer
 Early alpha, built with Blood, which is itself pre-alpha: expect bugs and breaking changes.
 
 usage: vitals [options] [DIR]    open the monitor (DIR: open Space and scan it)
-       vitals --dump [1-8] [--size WxH] [DIR]
+       vitals --dump [1-9] [--size WxH] [DIR]
                                  print one frame as plain text and exit
 
+  --node-modules  find node_modules folders under DIR (default: here) and delete them
   --theme NAME    start with a theme, e.g. --theme nord or --theme rose-pine
   --themes        list the themes
   --plain         no Nerd Font icons
@@ -91,25 +94,51 @@ fn resolve_dir(path: str) -> str needs { std.sys.Fs } {
     portable_path(std.path.resolve(path) ?? path.clone())
 }
 
-/// Runs scans one at a time as they are requested, until the request channel closes.
+/// Work for the background thread.
+pub enum Job {
+    Scan { root: str },
+    Remove { paths: Vec<str> },
+}
+
+pub enum Outcome {
+    Scanned { tree: Tree },
+    Removed { path: str, why: str },
+}
+
+/// Runs scans and deletions one at a time as they are requested, until the request channel
+/// closes.
 ///
 /// Finished-with trees come back through `spent` to be freed here, on the thread that built
 /// them: freed on another thread, part of each one is never reclaimed (Blood 0.0.23), which
 /// added about 1 MB per rescan of a large folder.
-fn scanner(requests: std.sync.Channel<str>, results: std.sync.Channel<Tree>, spent: std.sync.Channel<Tree>, prog: Progress) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+fn scanner(
+    requests: std.sync.Channel<Job>, results: std.sync.Channel<Outcome>, spent: std.sync.Channel<Tree>, prog: Progress,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
     loop {
-        let root = try { requests.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        let job = try { requests.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         if prog.quit.load(std.sync.Ordering.SeqCst) { break }
         // Each received tree is dropped as soon as it is taken.
         while spent.try_recv() is .Ok(old) { let _ = old.nodes.len() }
-        let tree = scan(root, prog)
-        let _ = results.try_send(move tree)
+        match move job {
+            .Scan { root } => {
+                let tree = scan(root, prog)
+                let _ = results.try_send(.Scanned(move tree))
+            }
+            .Remove { paths } => {
+                let mounts = mount_table()
+                for path in paths {
+                    let why = if prog.cancel.load(std.sync.Ordering.SeqCst) { "stopped" } else { remove_modules(path, mounts) }
+                    // Waits for room; closing the channel on the way out releases it.
+                    let _ = results.send(.Removed { path: path.clone(), why })
+                }
+            }
+        }
     }
 }
 
 fn run_loop(
     mut a: App, mut h: terminal.Host, mut u: terminal.Screen,
-    requests: std.sync.Channel<str>, results: std.sync.Channel<Tree>, spent: std.sync.Channel<Tree>, prog: Progress,
+    requests: std.sync.Channel<Job>, results: std.sync.Channel<Outcome>, spent: std.sync.Channel<Tree>, prog: Progress,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Env, WinSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let users = read_users()
     let buf: [u8; 1024] = [0; 1024]
@@ -138,12 +167,15 @@ fn run_loop(
             next_ports = now + PORTS_EVERY_NS
             changed = true
         }
-        match move results.try_recv() {
-            .Ok(tree) => {
-                a.adopt_tree(move tree)
-                changed = true
+        while results.try_recv() is .Ok(outcome) {
+            changed = true
+            match move outcome {
+                .Scanned { tree } => { a.adopt_tree(move tree) }
+                .Removed { path, why } => {
+                    a.removed(path, why)
+                    if a.removing == 0 { next_volumes = 0 }
+                }
             }
-            .Err(_) => {}
         }
         if a.scanning {
             a.scanned_files = prog.files.load(std.sync.Ordering.Relaxed)
@@ -172,7 +204,7 @@ fn run_loop(
         if !h.show(mut u, bytes) { break }
 
         // Input wakes the read at once, so an idle screen only needs waking for the next sample.
-        let wake = h.now() + (if a.scanning { 80 } else { 1000 }) * 1_000_000
+        let wake = h.now() + (if a.scanning || a.removing > 0 { 80 } else { 1000 }) * 1_000_000
         if !a.paused && next_sample < wake { wake = next_sample }
         let got = h.read(u.wait_deadline(wake), mut buf)
         if got < 0 { break }
@@ -215,10 +247,15 @@ fn run_loop(
                     a.rows = []
                     a.scanned_files = 0
                     a.scanned_bytes = 0
-                    let _ = requests.try_send(root.clone())
+                    let _ = requests.try_send(.Scan(root.clone()))
                 }
                 .CancelScan => {
                     prog.cancel.store(true, std.sync.Ordering.SeqCst)
+                }
+                .Remove { paths } => {
+                    prog.cancel.store(false, std.sync.Ordering.SeqCst)
+                    a.removing = paths.len()
+                    let _ = requests.try_send(.Remove(move paths))
                 }
                 .Signal { pid, signal } => {
                     a.status = send_signal(pid, signal)
@@ -226,8 +263,7 @@ fn run_loop(
                 }
                 .Trash { node, path } => {
                     if trash(path) {
-                        forget(mut a.tree, node)
-                        a.refresh_space()
+                        a.dropped(node)
                         a.status = "moved to trash: ${path}"
                         next_volumes = 0
                     } else {
@@ -250,7 +286,9 @@ fn save_prefs(text: str) needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// Fills `a` with two samples so rates exist, then paints one frame as text.
-fn dump(mut a: App, o: Options) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, WinSys, std.os.Libc } {
+fn dump(
+    mut a: App, o: Options,
+) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, WinSys, std.os.Libc, std.tasks.Tasks } {
     let users = read_users()
     let first = Sample {}
     read_host(mut first)
@@ -262,9 +300,10 @@ fn dump(mut a: App, o: Options) -> str needs { std.sys.Fs, std.sys.Process, std.
     a.data.volumes = read_volumes()
     a.data.ports = read_ports(a.data.procs, [])
     a.tab = o.tab
-    if o.tab == TAB_SPACE {
+    if o.modules { a.tab = TAB_MODULES }
+    if a.tab == TAB_SPACE || a.tab == TAB_MODULES {
         let prog = Progress.new()
-        let root = if o.path.len() > 0 { resolve_dir(o.path) } else { a.home.clone() }
+        let root = if o.path.len() > 0 { resolve_dir(o.path) } else if o.modules { resolve_dir(".") } else { a.home.clone() }
         a.adopt_tree(scan(root, prog))
     }
     let u = terminal.Screen.new(terminal.look_from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark), o.cols.to_u16(), o.rows.to_u16())
@@ -326,22 +365,23 @@ pub fn main() -> u8 {
         let u = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, ws.ws_col, ws.ws_row)
 
         let prog = Progress.new()
-        let requests: std.sync.Channel<str> = std.sync.Channel.new(8)
-        let results: std.sync.Channel<Tree> = std.sync.Channel.new(8)
+        let requests: std.sync.Channel<Job> = std.sync.Channel.new(8)
+        let results: std.sync.Channel<Outcome> = std.sync.Channel.new(64)
         let spent: std.sync.Channel<Tree> = std.sync.Channel.new(8)
         scope {
             let worker = fork { scanner(requests, results, spent, prog) }
-            if o.path.len() > 0 {
-                let root = resolve_dir(o.path)
-                a.tab = TAB_SPACE
+            if o.path.len() > 0 || o.modules {
+                let root = resolve_dir(if o.path.len() > 0 { o.path } else { "." })
+                a.tab = if o.modules { TAB_MODULES } else { TAB_SPACE }
                 a.scanning = true
                 a.scan_root = root.clone()
-                let _ = requests.try_send(move root)
+                let _ = requests.try_send(.Scan(move root))
             }
             run_loop(mut a, mut h, mut u, requests, results, spent, prog)
             prog.quit.store(true, std.sync.Ordering.SeqCst)
             prog.cancel.store(true, std.sync.Ordering.SeqCst)
             std.sync.Channel.close(requests)
+            std.sync.Channel.close(results)
             std.tasks.Task.join_ok(move worker)
         }
         std.sync.Channel.release(requests)

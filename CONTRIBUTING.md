@@ -39,7 +39,8 @@ See [docs/architecture.md](docs/architecture.md) for where things live.
 - **Keep the refresh cheap.** Read per-process files once, and throttle anything slow.
 - **Free data on the thread that made it.** With Blood 0.0.23, a large value freed on another thread
   leaks. Scan results are sent back to the scanner to be dropped.
-- **Nothing destructive without a confirmation,** and nothing that deletes permanently.
+- **Nothing destructive without a confirmation.** The only thing that deletes permanently is the
+  `node_modules` panel, and it must stay limited to folders of that name, without following links.
 - **Say what you tested.** If you could not run something on a platform, write that in the pull
   request.
 

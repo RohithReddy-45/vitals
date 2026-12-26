@@ -28,6 +28,8 @@ back to that task to be freed.
 | `collect_windows.blood` | Windows readers, from kernel32, ntdll and iphlpapi calls |
 | `platform.blood` | Paths, signals and trash |
 | `scan.blood` | Disk scanner and tree |
+| `modules.blood` | Finding `node_modules` folders and deleting them |
+| `panel_modules.blood` | The `node_modules` panel |
 | `prefs.blood` | The config file |
 | `draw.blood` | Cards, meters, rings, braille graphs, big digits |
 | `theme.blood`, `fmt.blood` | Colours, number formatting |

@@ -9,7 +9,8 @@ pub const TAB_SPACE: u64 = 4
 pub const TAB_NET: u64 = 5
 pub const TAB_PROC: u64 = 6
 pub const TAB_SENSORS: u64 = 7
-pub const TAB_COUNT: u64 = 8
+pub const TAB_MODULES: u64 = 8
+pub const TAB_COUNT: u64 = 9
 
 pub const SPACE_TREE: u64 = 0
 pub const SPACE_LARGEST: u64 = 1
@@ -27,7 +28,8 @@ pub fn tab_name(i: u64) -> str {
         4 => "Space",
         5 => "Network",
         6 => "Processes",
-        _ => "Sensors",
+        7 => "Sensors",
+        _ => "node_modules",
     }
 }
 
@@ -47,6 +49,8 @@ pub enum Confirm {
     None,
     Signal { pid: u64, name: str, signal: i32 },
     Trash { node: u64, path: str, size: u64 },
+    /// Deleting the folders in `App.doomed` for good.
+    Remove { size: u64, careful: u64 },
 }
 
 /// What the event loop must do for the app.
@@ -57,6 +61,7 @@ pub enum Command {
     CancelScan,
     Signal { pid: u64, signal: i32 },
     Trash { node: u64, path: str },
+    Remove { paths: Vec<str> },
 }
 
 pub struct Scroll {
@@ -120,11 +125,27 @@ pub struct App {
     /// The top of the system disk.
     root: str = "/"
     at: u64 = 0
+    /// The project folder opened from the node_modules tab; going back from it returns there.
+    came_from: Option<u64> = .None
     space_view: u64 = 0
     rows: Vec<u64> = []
     space: Scroll = Scroll {}
     scanned_files: u64 = 0
     scanned_bytes: u64 = 0
+
+    /// The `node_modules` folders listed on the Modules tab, and its place in them.
+    mods: Vec<u64> = []
+    modules: Scroll = Scroll {}
+    /// `node_modules` nodes ticked for deleting together.
+    marked: Vec<u64> = []
+    /// Longest untouched first, instead of biggest first.
+    by_age: bool = false
+    /// The folders being asked about or deleted, with their nodes.
+    doomed: Vec<(str, u64)> = []
+    /// Deletions still to hear back about.
+    removing: u64 = 0
+    /// Bytes deleted since the program started.
+    freed: u64 = 0
 
     confirm: Confirm = Confirm.None
     /// Where each tab label was painted, for mouse clicks.
@@ -284,6 +305,11 @@ pub fn hottest(sensors: Vec<Sensor>) -> u64 {
     best
 }
 
+/// Rebuilds the rows of the Modules tab.
+pub fn App.refresh_modules(mut a: App) {
+    a.mods = if a.has_tree { module_rows(a.tree, a.by_age) } else { [] }
+}
+
 /// Rebuilds the rows of the current Space view.
 pub fn App.refresh_space(mut a: App) {
     a.rows = if !a.has_tree {
@@ -305,6 +331,42 @@ pub fn App.adopt_tree(mut a: App, move t: Tree) {
     a.has_tree = true
     a.scanning = false
     a.at = 0
+    a.came_from = .None
     a.space = Scroll {}
+    a.modules = Scroll {}
+    a.marked = []
+    a.doomed = []
     a.refresh_space()
+    a.refresh_modules()
+}
+
+/// One deletion has finished; `why` is empty if the folder is gone.
+pub fn App.removed(mut a: App, path: str, why: str) {
+    if a.removing > 0 { a.removing -= 1 }
+    let node = 0u64
+    for d in a.doomed {
+        if d.0 == path { node = d.1 }
+    }
+    if node == 0 { return }
+    if why.len() > 0 {
+        a.status = "kept ${path}: ${why}"
+        return
+    }
+    let size = a.tree.nodes[node].size
+    a.freed += size
+    a.dropped(node)
+    let h = human(size)
+    a.status = "deleted ${path}  (${h})"
+}
+
+/// Takes a folder or file that has left the disk out of the scan, every list and the marks.
+pub fn App.dropped(mut a: App, node: u64) {
+    forget(mut a.tree, node)
+    let kept: Vec<u64> = []
+    for n in a.marked {
+        if !a.tree.nodes[n].gone { kept.push(n) }
+    }
+    a.marked = kept
+    a.refresh_space()
+    a.refresh_modules()
 }

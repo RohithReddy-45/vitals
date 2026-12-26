@@ -185,13 +185,13 @@ test "parse memory, network and disk counters" {
 
 test "a process name may hold spaces and parentheses" {
     let line = "42 (we (ird) name) R 1 0 0 0 0 0 0 0 0 0 7 3 0 0 0 0 5 0 0 0 9 0 0"
-    let p = match parse_pid_stat(line) {
+    let p = match parse_pid_stat(line, 4096) {
         .Some(found) => found.clone(),
         .None => Proc { pid: 0, name: "" },
     }
     assert p.pid == 42 && p.name == "we (ird) name" && p.state == "R"
     assert p.ticks == 10 && p.threads == 5 && p.rss == 9 * 4096
-    assert parse_pid_stat("garbage") is .None
+    assert parse_pid_stat("garbage", 4096) is .None
 }
 
 test "df lists each device once and drops memory filesystems" {
@@ -220,7 +220,7 @@ test "mount boundaries: another device is skipped, a subvolume of the same one i
 }
 
 test "scan totals allocated space, counts hard links once and ignores link targets" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("vitals")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
@@ -301,7 +301,7 @@ test "options" {
 }
 
 test "folding small files keeps totals exact and the row cannot be trashed" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("vitals")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
@@ -383,7 +383,7 @@ test "every theme paints every panel" {
 }
 
 test "the freedesktop trash keeps the file and records where it was" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("vitals")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
@@ -556,9 +556,9 @@ test "the dashboard's cards and titles sort its process list" {
 }
 
 test "a known process is not re-read, a reused pid is" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let users: Map<u64, str> = Map.new()
-        let first = read_procs(users, [])
+        let first = read_procs(users, [], 4096)
         assert first.len() > 0
         let stale: Vec<Proc> = []
         for p in first {
@@ -566,14 +566,14 @@ test "a known process is not re-read, a reused pid is" {
             copy.cmd = "remembered"
             stale.push(move copy)
         }
-        let again = read_procs(users, stale)
+        let again = read_procs(users, stale, 4096)
         let reused = 0u64
         for p in again {
             if p.cmd == "remembered" { reused += 1 }
         }
         assert reused > 0
         for i in 0..stale.len() { stale[i].started += 1 }
-        for p in read_procs(users, stale) { assert p.cmd != "remembered" }
+        for p in read_procs(users, stale, 4096) { assert p.cmd != "remembered" }
     }
 }
 
@@ -584,4 +584,257 @@ test "port owners are carried over until a new socket appears" {
     assert same[0].owner == "svc (1)"
     same.push(Port { proto: "tcp", port: 2, address: "localhost", inode: 8 })
     assert inherit_owners(mut same, known)
+}
+
+priv fn link(to: str, at: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("ln")
+    std.sys.arg(mut cmd, "-s")
+    std.sys.arg(mut cmd, to)
+    std.sys.arg(mut cmd, at)
+    let _ = std.sys.Process.run(cmd)?
+}
+
+test "deleting node_modules removes links without following them" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("vitals")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("${root}/store/dep")?
+        std.sys.Fs.write("${root}/store/dep/index.js", [1, 2, 3])?
+        std.sys.Fs.make_dir_all("${root}/app/node_modules/.bin")?
+        std.sys.Fs.write("${root}/app/node_modules/own.js", [1])?
+        std.sys.Fs.write("${root}/app/package.json", [1])?
+        // What pnpm and npm link do: folders and files that live somewhere else.
+        link("${root}/store/dep", "${root}/app/node_modules/dep")?
+        link("${root}/store/dep/index.js", "${root}/app/node_modules/.bin/dep")?
+        link("${root}/app", "${root}/app/node_modules/self")?
+
+        assert remove_modules("${root}/app/node_modules", []) == ""
+        assert !std.sys.Fs.exists("${root}/app/node_modules")?
+        assert std.sys.Fs.exists("${root}/store/dep/index.js")?
+        assert std.sys.Fs.exists("${root}/app/package.json")?
+    }
+}
+
+test "only a real node_modules folder with nothing mounted inside is deleted" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("vitals")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("${root}/keep/src")?
+        std.sys.Fs.make_dir_all("${root}/a")?
+        std.sys.Fs.make_dir_all("${root}/b/node_modules/inner")?
+        link("${root}/keep", "${root}/a/node_modules")?
+
+        assert remove_modules("${root}/keep", []).len() > 0
+        assert remove_modules("${root}/a/node_modules", []).len() > 0
+        assert remove_modules("${root}/gone/node_modules", []).len() > 0
+        let mounted: Vec<MountPoint> = [MountPoint { dir: "${root}/b/node_modules/inner", source: "/dev/x" }]
+        assert remove_modules("${root}/b/node_modules", mounted).len() > 0
+        assert std.sys.Fs.exists("${root}/keep/src")?
+        assert std.sys.Fs.exists("${root}/b/node_modules/inner")?
+    }
+}
+
+test "a scan lists the outermost node_modules and flags installed programs" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        // Not a `TempDir`: its name is hidden, and anything hidden counts as installed.
+        let stamp = std.perf.now_ns()
+        let root = "/tmp/vitals-modules-test-${stamp}"
+        std.sys.Fs.make_dir_all(root)?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        let block: Vec<u8> = Vec.filled(100_000, 1u8)
+        std.sys.Fs.make_dir_all("${root}/web/node_modules/a/node_modules")?
+        std.sys.Fs.write("${root}/web/node_modules/a/node_modules/deep.js", block)?
+        std.sys.Fs.write("${root}/web/package.json", [1])?
+        std.sys.Fs.make_dir_all("${root}/.editor/ext/node_modules")?
+        std.sys.Fs.write("${root}/.editor/ext/package.json", [1])?
+        std.sys.Fs.make_dir_all("${root}/loose/lib/node_modules")?
+
+        let t = scan(root.clone(), Progress.new())
+        assert t.modules.len() == 3
+        for m in t.modules {
+            let path = path_of(t, m.node)
+            assert m.careful == !path.ends_with("/web/node_modules")
+        }
+        let rows = module_rows(t, false)
+        assert path_of(t, rows[0]).ends_with("/web/node_modules")
+        assert module_at(t, rows[0]).days == 0
+    }
+}
+
+test "installed places" {
+    assert installed_place("/home/me/.vscode/extensions/thing")
+    assert installed_place("/usr/lib")
+    assert installed_place("C:/Users/me/AppData/Roaming/npm")
+    assert installed_place("/Applications/Thing.app/Contents/Resources")
+    assert !installed_place("/home/me/code/site")
+    assert !installed_place("/var/www/site")
+}
+
+priv fn modules_app() -> App {
+    let a = App {}
+    a.home = "/home/me"
+    let t = Tree { root: "/home/me" }
+    t.nodes.push(Node { name: "/home/me", dir: true, first: 1, count: 3, size: 600, files: 0 })
+    for i in 1..4u64 { t.nodes.push(Node { name: "p${i}", dir: true, first: 3 + i, count: 1, size: i * 100 }) }
+    for i in 1..4u64 { t.nodes.push(Node { name: "node_modules", parent: i, dir: true, size: i * 100 }) }
+    t.modules.push(Module { node: 4, days: 400 })
+    t.modules.push(Module { node: 5, days: 3 })
+    t.modules.push(Module { node: 6, days: 1, careful: true })
+    a.tab = TAB_MODULES
+    a.adopt_tree(move t)
+    a
+}
+
+test "node_modules: sorting, marking and deleting only after a y" {
+    let a = modules_app()
+    assert a.mods[0] == 6 && a.mods[2] == 4
+    let _ = on_key(mut a, 's', 0)
+    assert a.mods[0] == 4 && a.mods[2] == 6
+
+    // Mark all leaves out the one that belongs to an installed program.
+    let _ = on_key(mut a, 'a', 0)
+    assert a.marked.len() == 2 && !a.marked.contains(6)
+    let _ = on_key(mut a, 'a', 0)
+    assert a.marked.len() == 0
+    let _ = on_key(mut a, ' ', 0)
+    let _ = on_key(mut a, ' ', 0)
+    assert a.marked.len() == 2 && !a.paused
+
+    let _ = on_key(mut a, 'x', 0)
+    assert a.confirm is .Remove { .. }
+    assert frame(mut a, 100, 30).contains("delete for good")
+    assert on_key(mut a, 'n', 0) is .None
+    assert a.confirm is .None && a.marked.len() == 2
+
+    let _ = on_key(mut a, 'x', 0)
+    let cmd = on_key(mut a, 'y', 0)
+    let paths = match cmd {
+        .Remove { paths } => paths,
+        _ => [],
+    }
+    assert paths.len() == 2 && paths[0] == "/home/me/p1/node_modules"
+
+    a.removing = 2
+    let _ = on_key(mut a, 'r', 0)
+    assert on_key(mut a, terminal.KEY_ESCAPE, 0) is .CancelScan
+    a.removed("/home/me/p1/node_modules", "")
+    a.removed("/home/me/p2/node_modules", "stopped")
+    assert a.removing == 0 && a.freed == 100
+    assert a.mods.len() == 2 && a.tree.nodes[0].size == 500
+    assert frame(mut a, 140, 30).contains("freed 100 B")
+}
+
+test "the node_modules option" {
+    let o = parse_options(["--node-modules", "/tmp/x"])
+    assert o.modules && o.path == "/tmp/x" && o.bad.len() == 0
+}
+
+test "node_modules is its own tab, and back returns to it from the project" {
+    let fresh = App {}
+    fresh.home = "/home/me"
+    assert on_key(mut fresh, '9', 0) is .Scan { .. }
+    assert fresh.tab == TAB_MODULES
+
+    let a = modules_app()
+    let _ = on_key(mut a, '5', 0)
+    assert a.tab == TAB_SPACE && a.rows.len() == 3
+    let _ = on_key(mut a, '9', 0)
+    let _ = on_key(mut a, terminal.KEY_DOWN, 0)
+    assert a.modules.selected == 1 && a.space.selected == 0
+    let _ = on_key(mut a, terminal.KEY_ENTER, 0)
+    assert a.tab == TAB_SPACE && a.at == 2 && a.rows[a.space.selected] == 5
+
+    // The tab is still reachable in the narrowest window.
+    let _ = on_key(mut a, '9', 0)
+    assert frame(mut a, 60, 16).contains("node_modules")
+    assert a.tabs.len() == TAB_COUNT
+}
+
+test "the page size comes from the auxiliary vector" {
+    let auxv: Vec<u8> = []
+    for pair in [(3u64, 64u64), (6, 16384), (0, 0)] {
+        for word in [pair.0, pair.1] {
+            for i in 0..8u64 { auxv.push(((word >> (i * 8)) & 255).to_u8()) }
+        }
+    }
+    assert parse_page_size(auxv) == 16384
+    assert parse_page_size([]) == 4096
+}
+
+test "a trashed folder leaves the Modules list and the marks" {
+    let a = modules_app()
+    let _ = on_key(mut a, 'a', 0)
+    assert a.marked.contains(4)
+    // Node 1 is the project that holds node_modules 4.
+    a.dropped(1)
+    assert a.mods.len() == 2 && !a.mods.contains(4) && !a.marked.contains(4)
+    assert a.rows.len() == 2 && a.tree.nodes[0].size == 500
+}
+
+test "node_modules rows and column titles answer the mouse" {
+    let a = modules_app()
+    let _ = frame(mut a, 140, 30)
+    let list = a.list_area
+    let _ = on_mouse(mut a, terminal.MOUSE_PRESS, list.x, list.y + 1)
+    assert a.marked.len() == 1 && a.marked[0] == 5 && a.modules.selected == 1
+    let by_age = a.headers[0].0
+    let _ = on_mouse(mut a, terminal.MOUSE_PRESS, by_age.x, by_age.y)
+    assert a.by_age && a.mods[0] == 4
+    let _ = frame(mut a, 140, 30)
+    // The first click selects a row, the second shows its project in Space.
+    let _ = on_mouse(mut a, terminal.MOUSE_PRESS, list.x + 8, list.y + 1)
+    assert a.tab == TAB_MODULES && a.modules.selected == 1
+    let _ = on_mouse(mut a, terminal.MOUSE_PRESS, list.x + 8, list.y + 1)
+    assert a.tab == TAB_SPACE
+}
+
+test "back from a project opened on the node_modules tab returns there" {
+    let a = modules_app()
+    // Something inside the folder, so it can be opened.
+    a.tree.nodes[5].first = 7
+    a.tree.nodes[5].count = 1
+    a.tree.nodes.push(Node { name: "react", parent: 5, dir: true, size: 200 })
+    let _ = on_key(mut a, terminal.KEY_DOWN, 0)
+    let _ = on_key(mut a, 'l', 0)
+    assert a.tab == TAB_SPACE && a.at == 2
+    assert frame(mut a, 140, 30).contains("back to node_modules")
+    // Deeper in, back goes up a folder first.
+    let _ = on_key(mut a, 'l', 0)
+    assert a.at == 5
+    let _ = on_key(mut a, 'h', 0)
+    assert a.tab == TAB_SPACE && a.at == 2
+    let _ = on_key(mut a, 'h', 0)
+    assert a.tab == TAB_MODULES && a.modules.selected == 1
+
+    // Arriving at Space any other way, back just goes up.
+    let _ = on_key(mut a, 'l', 0)
+    let _ = on_key(mut a, '5', 0)
+    let _ = on_key(mut a, terminal.KEY_BACKSPACE, 0)
+    assert a.tab == TAB_SPACE && a.at == 0
+}
+
+test "mark all keeps what was ticked by hand" {
+    let a = modules_app()
+    let _ = on_key(mut a, terminal.KEY_END, 0)
+    let _ = on_key(mut a, terminal.KEY_HOME, 0)
+    // Row 0 is the one flagged careful; tick it and one other.
+    let _ = on_key(mut a, ' ', 0)
+    let _ = on_key(mut a, ' ', 0)
+    assert a.marked.len() == 2 && a.marked.contains(6)
+    let _ = on_key(mut a, 'a', 0)
+    assert a.marked.len() == 3 && a.marked.contains(6) && a.marked.contains(4)
+    let _ = on_key(mut a, 'a', 0)
+    assert a.marked.len() == 0
+}
+
+test "a delete confirmation shows the end of a long path, and a partial scan says so" {
+    let a = modules_app()
+    a.tree.truncated = true
+    assert frame(mut a, 140, 30).contains("INCOMPLETE SCAN")
+    let deep = "/home/me/a/very/long/way/down/to/somewhere/nobody/would/guess/from/the/start/my-project/node_modules"
+    a.doomed = [(deep.clone(), 4u64)]
+    a.confirm = .Remove { size: 100, careful: 0 }
+    assert frame(mut a, 80, 24).contains("my-project/node_modules")
 }

@@ -3,13 +3,14 @@ namespace vitals
 
 priv fn show_tab(mut a: App, tab: u64) {
     a.tab = tab % TAB_COUNT
+    a.came_from = .None
     a.typing = false
     a.status = ""
 }
 
-/// Opening Space for the first time starts a scan of the home directory.
+/// Opening Space or Modules for the first time starts a scan of the home directory.
 priv fn entered(a: App) -> Command {
-    if a.tab == TAB_SPACE && !a.has_tree && !a.scanning {
+    if (a.tab == TAB_SPACE || a.tab == TAB_MODULES) && !a.has_tree && !a.scanning {
         return .Scan(a.home.clone())
     }
     .None
@@ -23,6 +24,9 @@ priv fn move_selection(mut a: App, down: bool, by: u64) {
     } else if a.tab == TAB_SPACE {
         let last = if a.rows.len() > 0 { a.rows.len() - 1 } else { 0 }
         a.space.selected = if down { std.num.min(a.space.selected + by, last) } else { a.space.selected - std.num.min(by, a.space.selected) }
+    } else if a.tab == TAB_MODULES {
+        let last = if a.mods.len() > 0 { a.mods.len() - 1 } else { 0 }
+        a.modules.selected = if down { std.num.min(a.modules.selected + by, last) } else { a.modules.selected - std.num.min(by, a.modules.selected) }
     }
 }
 
@@ -46,8 +50,29 @@ priv fn open_folder(mut a: App) {
     }
 }
 
+/// From the node_modules tab to the project in the Space tree, with its folder highlighted.
+priv fn show_project(mut a: App) {
+    if a.modules.selected >= a.mods.len() { return }
+    let n = a.mods[a.modules.selected]
+    a.tab = TAB_SPACE
+    a.at = a.tree.nodes[n].parent
+    a.came_from = .Some(a.at)
+    a.space_view = SPACE_TREE
+    a.space = Scroll {}
+    a.refresh_space()
+    for i in 0..a.rows.len() {
+        if a.rows[i] == n { a.space.selected = i }
+    }
+}
+
 priv fn go_up(mut a: App) {
-    if a.tab != TAB_SPACE || !a.has_tree || a.space_view != SPACE_TREE || a.at == 0 { return }
+    if a.tab != TAB_SPACE || !a.has_tree || a.space_view != SPACE_TREE { return }
+    if a.came_from is .Some(opened) && opened == a.at {
+        a.came_from = .None
+        a.tab = TAB_MODULES
+        return
+    }
+    if a.at == 0 { return }
     let from = a.at
     a.at = a.tree.nodes[from].parent
     a.space = Scroll {}
@@ -57,7 +82,12 @@ priv fn go_up(mut a: App) {
     }
 }
 
+priv fn page_of(a: App) -> u64 {
+    if a.tab == TAB_PROC { a.procs.page } else if a.tab == TAB_MODULES { a.modules.page } else { a.space.page }
+}
+
 priv fn show_view(mut a: App, view: u64) {
+    a.came_from = .None
     a.space_view = view % 4
     a.space = Scroll {}
     a.refresh_space()
@@ -69,10 +99,23 @@ priv fn ask_signal(mut a: App, signal: i32) {
     a.confirm = .Signal { pid: a.data.procs[i].pid, name: a.data.procs[i].name.clone(), signal }
 }
 
+/// The node under the cursor on the Space or Modules tab.
+priv fn selected_node(a: App) -> Option<u64> {
+    if !a.has_tree || a.scanning { return .None }
+    if a.tab == TAB_MODULES && a.modules.selected < a.mods.len() { return .Some(a.mods[a.modules.selected]) }
+    if a.tab == TAB_SPACE && a.space_view != SPACE_TYPES && a.space.selected < a.rows.len() { return .Some(a.rows[a.space.selected]) }
+    .None
+}
+
 priv fn ask_trash(mut a: App) {
-    if a.tab != TAB_SPACE || !a.has_tree || a.scanning || a.space_view == SPACE_TYPES { return }
-    if a.space.selected >= a.rows.len() { return }
-    let n = a.rows[a.space.selected]
+    let n = match selected_node(a) {
+        .Some(found) => found,
+        .None => return,
+    }
+    if a.removing > 0 {
+        a.status = "still deleting; esc stops after the current folder"
+        return
+    }
     let path = path_of(a.tree, n)
     let home = a.home.clone()
     if n == 0 || a.tree.nodes[n].folded || a.tree.nodes[n].skipped || path == home || !path.starts_with("${home}/") {
@@ -80,6 +123,69 @@ priv fn ask_trash(mut a: App) {
         return
     }
     a.confirm = .Trash { node: n, path, size: a.tree.nodes[n].size }
+}
+
+priv fn in_modules(a: App) -> bool {
+    a.tab == TAB_MODULES && a.has_tree && !a.scanning
+}
+
+priv fn toggle_mark(mut a: App, node: u64) {
+    let kept: Vec<u64> = []
+    let was = false
+    for n in a.marked {
+        if n == node { was = true } else { kept.push(n) }
+    }
+    if !was { kept.push(node) }
+    a.marked = kept
+}
+
+priv fn sort_modules(mut a: App, by_age: bool) {
+    a.by_age = by_age
+    a.modules = Scroll {}
+    a.refresh_modules()
+}
+
+/// Ticks every project's folder, or clears the ticks if they are all set. Folders that look like
+/// part of an installed program are only ever ticked one by one.
+priv fn mark_all(mut a: App) {
+    let all: Vec<u64> = []
+    for n in a.mods {
+        if !module_at(a.tree, n).careful { all.push(n) }
+    }
+    let missing: Vec<u64> = []
+    for n in all {
+        if !a.marked.contains(n) { missing.push(n) }
+    }
+    if missing.len() == 0 {
+        a.marked = []
+        return
+    }
+    // Folders ticked by hand stay ticked.
+    for n in missing { a.marked.push(n) }
+}
+
+priv fn ask_remove(mut a: App) {
+    if a.removing > 0 {
+        a.status = "still deleting; esc stops after the current folder"
+        return
+    }
+    if on_windows() {
+        a.status = "deleting for good is not available on Windows yet; d moves to the recycle bin"
+        return
+    }
+    let chosen: Vec<u64> = a.marked.clone()
+    if chosen.len() == 0 && a.modules.selected < a.mods.len() { chosen.push(a.mods[a.modules.selected]) }
+    let size = 0u64
+    let careful = 0u64
+    let doomed: Vec<(str, u64)> = []
+    for n in chosen {
+        size += a.tree.nodes[n].size
+        if module_at(a.tree, n).careful { careful += 1 }
+        doomed.push((path_of(a.tree, n), n))
+    }
+    if doomed.len() == 0 { return }
+    a.doomed = doomed
+    a.confirm = .Remove { size, careful }
 }
 
 priv fn typed(mut a: App, code: u32, mods: u8) {
@@ -141,6 +247,14 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
             if code == 'y' { return .Trash { node, path: target } }
             return .None
         }
+        .Remove { size: _, careful: _ } => {
+            a.confirm = .None
+            if code != 'y' { return .None }
+            let paths: Vec<str> = []
+            for d in a.doomed { paths.push(d.0.clone()) }
+            a.marked = []
+            return .Remove { paths }
+        }
     }
     if a.typing {
         typed(mut a, code, mods)
@@ -156,7 +270,7 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
     }
     a.status = ""
 
-    if code >= '1' && code <= '8' {
+    if code >= '1' && code <= '9' {
         show_tab(mut a, (code - '1').to_u64())
         return entered(a)
     }
@@ -168,6 +282,11 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
     }
     if code == '?' {
         a.help = true
+    } else if code == ' ' && in_modules(a) {
+        if a.modules.selected < a.mods.len() {
+            toggle_mark(mut a, a.mods[a.modules.selected])
+            move_selection(mut a, true, 1)
+        }
     } else if code == ' ' {
         a.paused = !a.paused
     } else if code == '+' || code == '=' {
@@ -195,19 +314,19 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
     } else if code == terminal.KEY_DOWN || code == 'j' {
         move_selection(mut a, true, 1)
     } else if code == terminal.KEY_PAGE_UP {
-        move_selection(mut a, false, if a.tab == TAB_PROC { a.procs.page } else { a.space.page })
+        move_selection(mut a, false, page_of(a))
     } else if code == terminal.KEY_PAGE_DOWN {
-        move_selection(mut a, true, if a.tab == TAB_PROC { a.procs.page } else { a.space.page })
+        move_selection(mut a, true, page_of(a))
     } else if code == terminal.KEY_HOME || code == 'g' {
         move_selection(mut a, false, std.u32.MAX.to_u64())
     } else if code == terminal.KEY_END || code == 'G' {
         move_selection(mut a, true, std.u32.MAX.to_u64())
     } else if code == terminal.KEY_ENTER || code == terminal.KEY_RIGHT || code == 'l' {
-        open_folder(mut a)
+        if in_modules(a) { show_project(mut a) } else { open_folder(mut a) }
     } else if code == terminal.KEY_BACKSPACE || code == terminal.KEY_LEFT || code == 'h' {
         go_up(mut a)
     } else if code == terminal.KEY_ESCAPE {
-        if a.scanning { return .CancelScan }
+        if a.scanning || a.removing > 0 { return .CancelScan }
         if a.tab == TAB_PROC && a.filter.len() > 0 {
             a.filter = ""
             a.reorder()
@@ -224,11 +343,19 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
         } else if code == 'K' {
             ask_signal(mut a, 9)
         }
-    } else if a.tab == TAB_SPACE && !a.scanning {
-        if code == 'v' {
+    } else if (a.tab == TAB_SPACE || a.tab == TAB_MODULES) && !a.scanning {
+        if code == 'v' && a.tab == TAB_SPACE {
             show_view(mut a, a.space_view + 1)
         } else if code == 'd' {
             ask_trash(mut a)
+        } else if code == 'x' && in_modules(a) {
+            ask_remove(mut a)
+        } else if code == 'a' && in_modules(a) {
+            mark_all(mut a)
+        } else if code == 's' && in_modules(a) {
+            sort_modules(mut a, !a.by_age)
+        } else if a.removing > 0 && (code == 'r' || code == '~' || code == '/') {
+            a.status = "still deleting; esc stops after the current folder"
         } else if code == 'r' {
             return .Scan(if a.has_tree { a.scan_root.clone() } else { a.home.clone() })
         } else if code == '~' {
@@ -242,7 +369,7 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
 
 /// Mouse clicks on tabs, view names and rows, and the wheel.
 pub fn on_mouse(mut a: App, kind: u8, col: u64, row: u64) -> Command {
-    if a.confirm is .Signal { .. } | .Trash { .. } { return .None }
+    if a.confirm is .Signal { .. } | .Trash { .. } | .Remove { .. } { return .None }
     if a.picking {
         if kind == terminal.MOUSE_SCROLL_UP { pick(mut a, terminal.KEY_UP) }
         if kind == terminal.MOUSE_SCROLL_DOWN { pick(mut a, terminal.KEY_DOWN) }
@@ -272,6 +399,14 @@ pub fn on_mouse(mut a: App, kind: u8, col: u64, row: u64) -> Command {
             }
         }
     }
+    if in_modules(a) {
+        for i in 0..a.headers.len() {
+            if a.headers[i].0.holds(col, row) {
+                sort_modules(mut a, a.headers[i].1 == 1)
+                return .None
+            }
+        }
+    }
     if a.tab == TAB_DASH || a.tab == TAB_PROC {
         for i in 0..a.headers.len() {
             if a.headers[i].0.holds(col, row) {
@@ -286,9 +421,22 @@ pub fn on_mouse(mut a: App, kind: u8, col: u64, row: u64) -> Command {
             }
         }
     }
-    if (a.tab == TAB_PROC || a.tab == TAB_SPACE) && a.list_area.holds(col, row) {
+    if (a.tab == TAB_PROC || a.tab == TAB_SPACE || a.tab == TAB_MODULES) && a.list_area.holds(col, row) {
         let line = row - a.list_area.y
-        if a.tab == TAB_PROC {
+        if in_modules(a) {
+            let at = a.modules.offset + line
+            if at < a.mods.len() {
+                // The tick box at the start of a row; elsewhere a second click shows the project.
+                if col < a.list_area.x + 2 {
+                    a.modules.selected = at
+                    toggle_mark(mut a, a.mods[at])
+                } else if a.modules.selected == at {
+                    show_project(mut a)
+                } else {
+                    a.modules.selected = at
+                }
+            }
+        } else if a.tab == TAB_PROC {
             let at = a.procs.offset + line
             if at < a.order.len() {
                 a.procs.selected = at
