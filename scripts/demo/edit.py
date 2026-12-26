@@ -36,7 +36,7 @@ for name, seconds, lines in (
     ("intro", 2.6, [("vitals", 150, "0xf38ba8", 360, BOLD),
                     ("a system monitor and disk space explorer for the terminal", 40, "0xcdd6f4", 580, FONT)]),
     ("outro", 3.0, [("vitals", 110, "0x89b4fa", 390, BOLD),
-                    ("Linux, open source under the MIT license", 40, "0xcdd6f4", 580, FONT),
+                    ("Open source under the MIT license", 40, "0xcdd6f4", 580, FONT),
                     ("written in Blood", 30, "0x6c7086", 660, FONT)]),
 ):
     text = ",".join(draw(f"{name}{i}", t, size, color, y, font) for i, (t, size, color, y, font) in enumerate(lines))
@@ -53,12 +53,13 @@ def at(prefix):
 
 # Stills from the moments that show each feature best.
 for name, when in (("dashboard", at("A live") + 6), ("space", at("Space: find") + 6.5),
-                   ("themes", at("20 themes") + 5), ("processes", at("Processes") + 9)):
+                   ("themes", at("20 themes") + 5), ("processes", at("Processes") + 9),
+                   ("node_modules", at("Sort by age") + 5)):
     ffmpeg("-ss", f"{when:.2f}", "-i", "/out/raw.mp4", "-frames:v", "1", "-vf", "scale=1600:-1:flags=lanczos",
            f"/out/{name}.png")
 
-# The README plays a short loop: dashboard, themes, then the disk explorer.
-cuts = [(at("A live") + 2, 4), (at("20 themes") + 1, 6.5), (at("Space: find") + 3.5, 4), (at("Folders you") + 0.5, 3)]
+# The README plays a short loop: dashboard, themes, the disk explorer, then node_modules.
+cuts = [(at("A live") + 2, 4), (at("20 themes") + 1, 6.5), (at("Space: find") + 3.5, 4), (at("node_modules:") + 1, 3), (at("x deletes") + 1, 5)]
 parts = "".join(f"[0:v]trim=start={a:.2f}:duration={d},setpts=PTS-STARTPTS[v{i}];" for i, (a, d) in enumerate(cuts))
 joined = "".join(f"[v{i}]" for i in range(len(cuts)))
 ffmpeg("-i", "/out/raw.mp4", "-filter_complex",

@@ -1,5 +1,8 @@
-"""Invents a developer's home directory for the Space panel. Blocks are allocated, not written."""
-import os, random, sys
+"""Invents a developer's home directory for the Space and node_modules panels.
+
+Blocks are allocated, not written.
+"""
+import os, random, sys, time
 
 random.seed(7)
 HOME = sys.argv[1]
@@ -22,6 +25,29 @@ for app, packages in (("webshop", 260), ("dashboard", 140)):
     for p in range(packages):
         many(f"projects/{app}/node_modules/pkg-{p:03d}", random.randint(3, 14), "js", 2 * KB, 120 * KB)
     many(f"projects/{app}/src", 60, "ts", 2 * KB, 30 * KB)
+
+
+def project(path, days, packages, high=120):
+    """A folder with a `node_modules`, last edited `days` ago."""
+    make(f"{path}/package.json", 2 * KB)
+    for p in range(packages):
+        many(f"{path}/node_modules/pkg-{p:03d}", random.randint(3, 14), "js", 2 * KB, high * KB)
+    if not os.path.isdir(os.path.join(HOME, path, "src")):
+        many(f"{path}/src", 8, "ts", 2 * KB, 30 * KB)
+    edited = time.time() - days * 86400
+    for folder, folders, files in os.walk(os.path.join(HOME, path)):
+        folders[:] = [f for f in folders if f != "node_modules"]
+        for name in files:
+            os.utime(os.path.join(folder, name), (edited, edited))
+
+
+project("projects/webshop", 1, 0)
+project("projects/dashboard", 12, 0)
+project("projects/mobile-app", 40, 190)
+project("projects/blog", 150, 170, 150)
+project("projects/old-portfolio", 430, 230, 150)
+# Part of an installed program, so it is flagged and left alone by "mark all".
+project(".vscode/extensions/sample.linter-2.1.0", 75, 45)
 many("projects/api/target/debug/deps", 70, "rlib", 2 * MB, 14 * MB)
 many("projects/api/src", 40, "rs", 2 * KB, 40 * KB)
 for name, size in (("train.tar.gz", 310), ("validation.tar.gz", 90), ("embeddings.bin", 220)):
