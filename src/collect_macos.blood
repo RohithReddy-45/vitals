@@ -1,22 +1,78 @@
 /// macOS readers, built on the tools every Mac ships with. Parsers take text for testing.
 namespace vitals
 
-/// The kernel's own CPU tick counters: `ps` only has per-process figures, which miss the time
-/// charged to no process.
+/// The kernel's own CPU tick counters, core by core: `ps` only has per-process figures, which
+/// miss the time charged to no process. The kernel hands them over in memory of its choosing,
+/// which is copied out (a bad address is an error there, not a crash) and given back.
 pub extern service MachSys {
     @target(os: "macos")
     fn mach_host_self() -> u32 = "mach_host_self";
     @target(os: "macos")
-    fn host_statistics(host: u32, flavor: i32, @ptr mut info: [u8], mut count: u32) -> i32 = "host_statistics";
+    fn task_self() -> u32 = "task_self_trap";
+    @target(os: "macos")
+    fn host_processor_info(host: u32, flavor: i32, mut cpus: u32, mut address: u64, mut count: u32) -> i32 = "host_processor_info";
+    @target(os: "macos")
+    fn vm_read_overwrite(task: u32, address: u64, size: u64, @ptr mut into: [u8], mut got: u64) -> i32 = "vm_read_overwrite";
+    @target(os: "macos")
+    fn vm_deallocate(task: u32, address: u64, size: u64) -> i32 = "vm_deallocate";
 }
 
-/// `HOST_CPU_LOAD_INFO`
-const CPU_LOAD: i32 = 3
+/// `PROCESSOR_CPU_LOAD_INFO`
+const CPU_LOAD: i32 = 2
 
-/// Four 32-bit tick counts for all CPUs together: user, system, idle, nice.
-pub fn parse_host_ticks(info: [u8]) -> CpuTimes {
-    let idle = le32(info, 8)
-    CpuTimes { total: le32(info, 0) + le32(info, 4) + idle + le32(info, 12), idle }
+/// Four 32-bit tick counts per core (user, system, idle, nice), as the rest of vitals expects
+/// them: all cores together first, then each one.
+pub fn parse_processor_ticks(info: [u8], cores: u64) -> Vec<CpuTimes> {
+    let out: Vec<CpuTimes> = [CpuTimes {}]
+    let total = 0u64
+    let idle = 0u64
+    for i in 0..cores {
+        let at = i * 16
+        if at + 16 > info.len() { break }
+        let rest = le32(info, at + 8)
+        let core = CpuTimes { total: le32(info, at) + le32(info, at + 4) + rest + le32(info, at + 12), idle: rest }
+        total += core.total
+        idle += core.idle
+        out.push(core)
+    }
+    out[0] = CpuTimes { total, idle }
+    out
+}
+
+/// Cumulative bytes and busy time of each physical disk, from
+/// `ioreg -c IOBlockStorageDriver -r -w 0`: a driver's `Statistics`, then the disk's `BSD Name`.
+pub fn parse_ioreg_disks(text: str) -> Vec<DiskIo> {
+    let out: Vec<DiskIo> = []
+    let read = 0u64
+    let written = 0u64
+    let nanos = 0u64
+    let waiting = false
+    for line in text.split("\n") {
+        if line.contains("\"Statistics\" = {") {
+            let inside = line.split("{")
+            read = 0
+            written = 0
+            nanos = 0
+            for pair in inside[inside.len() - 1].replace("}", "").split(",") {
+                let halves = pair.split("=")
+                if halves.len() != 2 { continue }
+                match halves[0].trim().replace("\"", "") {
+                    "Bytes (Read)" => { read = num(halves[1]) },
+                    "Bytes (Write)" => { written = num(halves[1]) },
+                    "Total Time (Read)" | "Total Time (Write)" => { nanos += num(halves[1]) },
+                    _ => {},
+                }
+            }
+            waiting = true
+        } else if waiting && line.contains("\"BSD Name\" = ") {
+            // The first name after the figures is the disk; its partitions come later.
+            let parts = line.split("=")
+            let name = parts[parts.len() - 1].trim().replace("\"", "")
+            out.push(DiskIo { name, read, written, busy_ms: nanos / 1_000_000 })
+            waiting = false
+        }
+    }
+    out
 }
 
 /// The standard output of `program args...`, or an empty string if it fails.
@@ -222,10 +278,23 @@ pub fn parse_lsof(text: str) -> Vec<Port> {
 
 pub fn read_macos(prev: Sample, mut s: Sample) needs { std.sys.Process, MachSys } {
     if std.os.target() is .MacOs {
-        if s.mach_host == 0 { s.mach_host = MachSys.mach_host_self() }
-        let info: [u8; 16] = [0; 16]
-        let words_back = 4u32
-        if MachSys.host_statistics(s.mach_host, CPU_LOAD, mut info, mut words_back) == 0 { s.cpus = [parse_host_ticks(info)] }
+        if s.mach_host == 0 {
+            s.mach_host = MachSys.mach_host_self()
+            s.mach_task = MachSys.task_self()
+        }
+        let cores = 0u32
+        let address = 0u64
+        let count = 0u32
+        if MachSys.host_processor_info(s.mach_host, CPU_LOAD, mut cores, mut address, mut count) == 0 {
+            let bytes = count.to_u64() * 4
+            let info: Vec<u8> = Vec.filled(std.num.min(bytes, 16384), 0u8)
+            let got = 0u64
+            if MachSys.vm_read_overwrite(s.mach_task, address, info.len(), mut info, mut got) == 0 {
+                s.cpus = parse_processor_ticks(info, cores.to_u64())
+            }
+            let _ = MachSys.vm_deallocate(s.mach_task, address, bytes)
+        }
+        s.disks = parse_ioreg_disks(output_of("ioreg", ["-c", "IOBlockStorageDriver", "-r", "-w", "0"]))
     }
     if s.host.len() == 0 {
         s.host = output_of("sysctl", ["-n", "kern.hostname"]).trim().clone()

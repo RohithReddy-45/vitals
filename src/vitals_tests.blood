@@ -964,15 +964,18 @@ test "what a system cannot report is said, not shown as zero" {
     assert frame(mut a, 140, 40).contains("total 50.0%")
 }
 
-test "macOS CPU ticks, and port owners with spaces" {
-    let info: [u8; 16] = [0; 16]
-    // user 30, system 20, idle 250 + 1 * 256, nice 0
+test "macOS CPU ticks per core, and port owners with spaces" {
+    let info: [u8; 32] = [0; 32]
+    // Core 0: user 30, system 20, idle 50. Core 1: idle 250 + 1 * 256.
     info[0] = 30
     info[4] = 20
-    info[8] = 250
-    info[9] = 1
-    let ticks = parse_host_ticks(info)
-    assert ticks.idle == 506 && ticks.total == 556
+    info[8] = 50
+    info[24] = 250
+    info[25] = 1
+    let ticks = parse_processor_ticks(info, 2)
+    assert ticks.len() == 3 && ticks[1].total == 100 && ticks[1].idle == 50
+    assert ticks[2].total == 506 && ticks[2].idle == 506
+    assert ticks[0].total == 606 && ticks[0].idle == 556
     let ports = parse_lsof("COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nControl\\x20Center 77 me 20u IPv4 0x1 0t0 TCP *:7000 (LISTEN)\n")
     assert ports.len() == 1 && ports[0].owner == "Control Center (77)"
 }
@@ -1001,4 +1004,21 @@ test "unchanged tick counts are not read as an idle machine" {
     next.cpus = [CpuTimes { total: 5100, idle: 1025 }]
     derive_rates(same, mut next)
     assert next.usage[0] == 750
+}
+
+test "macOS disk counters come from ioreg" {
+    let text = "+-o IOBlockStorageDriver  <class IOBlockStorageDriver>\n  | {\n  |   \"Statistics\" = {\"Operations (Write)\"=5,\"Bytes (Read)\"=4096,\"Total Time (Read)\"=3000000,\"Bytes (Write)\"=8192,\"Total Time (Write)\"=2000000}\n  | }\n  |\n  +-o APPLE SSD Media  <class IOMedia>\n    |   \"BSD Name\" = \"disk0\"\n    +-o disk0s1\n          \"BSD Name\" = \"disk0s1\"\n"
+    let disks = parse_ioreg_disks(text)
+    assert disks.len() == 1 && disks[0].name == "disk0"
+    assert disks[0].read == 4096 && disks[0].written == 8192 && disks[0].busy_ms == 5
+}
+
+test "a core with unchanged ticks keeps its last reading" {
+    let prev = Sample { at_ns: 1_000_000_000 }
+    prev.cpus = [CpuTimes { total: 200, idle: 100 }, CpuTimes { total: 100, idle: 50 }, CpuTimes { total: 100, idle: 50 }]
+    prev.usage = [500, 300, 700]
+    let next = Sample { at_ns: 2_000_000_000 }
+    next.cpus = [CpuTimes { total: 300, idle: 150 }, CpuTimes { total: 100, idle: 50 }, CpuTimes { total: 200, idle: 75 }]
+    derive_rates(prev, mut next)
+    assert next.usage[1] == 300 && next.usage[2] == 750
 }

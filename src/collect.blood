@@ -106,6 +106,7 @@ pub struct Sample {
     at_ns: u64 = 0
     /// The handle macOS CPU counters are asked through, fetched once.
     mach_host: u32 = 0
+    mach_task: u32 = 0
     /// Logical CPUs, where the system says; 0 means count the per-core readings.
     cores: u64 = 0
     /// Bytes in a memory page: 4 KiB on most machines, 16 or 64 KiB on some ARM kernels.
@@ -542,15 +543,16 @@ fn read_linux(prev: Sample, mut s: Sample, users: Map<u64, str>) needs { std.sys
 pub fn derive_rates(prev: Sample, mut s: Sample) {
     let elapsed_ms = if prev.at_ns == 0 || s.at_ns <= prev.at_ns { 0 } else { (s.at_ns - prev.at_ns) / 1_000_000 }
     if s.cpus.len() > 0 {
+        s.usage = cpu_usage(prev.cpus, s.cpus)
         // macOS can hand out the same tick counts twice in a row, which is no news, not an idle
-        // machine.
-        let stuck = prev.cpus.len() > 0 && s.cpus[0].total == prev.cpus[0].total
-        s.usage = if !stuck {
-            cpu_usage(prev.cpus, s.cpus)
-        } else if prev.usage.len() > 0 && prev.usage[0] > 0 {
-            prev.usage.clone()
-        } else {
-            [busy_share(s.procs, s.cores)]
+        // processor.
+        for i in 0..s.usage.len() {
+            if i >= prev.cpus.len() || s.cpus[i].total != prev.cpus[i].total { continue }
+            if i < prev.usage.len() && prev.usage[i] > 0 {
+                s.usage[i] = prev.usage[i]
+            } else if i == 0 {
+                s.usage[0] = busy_share(s.procs, s.cores)
+            }
         }
     }
 
@@ -615,6 +617,7 @@ pub fn take_sample(
     s.cpu_model = prev.cpu_model.clone()
     s.page = prev.page
     s.mach_host = prev.mach_host
+    s.mach_task = prev.mach_task
     s.volumes = prev.volumes.clone()
     s.ports = prev.ports.clone()
     if std.os.target() is .Windows {
