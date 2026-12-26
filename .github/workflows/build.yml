@@ -94,7 +94,7 @@ jobs:
       - name: Cores and disks, beside the system's own figures
         run: |
           sysctl -n hw.logicalcpu
-          ioreg -c IOBlockStorageDriver -r -w 0 | grep -E 'Statistics|BSD Name|class IOBlockStorageDriver' | head -12 | cut -c1-400
+          ioreg -c IOBlockStorageDriver -r -l -w 0 | grep -E '"Statistics"|BSD Name' | head -14 | cut -c1-200
           sleep 30
           yes >/dev/null & busy=$!
           (while :; do dd if=/dev/zero of=io.bin bs=1m count=800 2>/dev/null; sync; rm -f io.bin; done) & writer=$!

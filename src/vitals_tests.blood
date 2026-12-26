@@ -1007,7 +1007,7 @@ test "unchanged tick counts are not read as an idle machine" {
 }
 
 test "macOS disk counters come from ioreg" {
-    let text = "+-o IOBlockStorageDriver  <class IOBlockStorageDriver>\n  | {\n  |   \"Statistics\" = {\"Operations (Write)\"=5,\"Bytes (Read)\"=4096,\"Total Time (Read)\"=3000000,\"Bytes (Write)\"=8192,\"Total Time (Write)\"=2000000}\n  | }\n  |\n  +-o APPLE SSD Media  <class IOMedia>\n    |   \"BSD Name\" = \"disk0\"\n    +-o disk0s1\n          \"BSD Name\" = \"disk0s1\"\n"
+    let text = "+-o IOBlockStorageDriver  <class IOBlockStorageDriver>\n  | {\n  |   \"Statistics\" = {\"Operations (Write)\"=5,\"Bytes (Read)\"=4096,\"Total Time (Read)\"=3000000,\"Bytes (Write)\"=8192,\"Total Time (Write)\"=2000000}\n  | }\n  |\n  +-o APPLE SSD Media  <class IOMedia>\n    |   \"BSD Name\" = \"disk0\"\n    +-o disk0s1\n          \"BSD Name\" = \"disk0s1\"\n          \"Statistics\" = {\"Bytes read from block device\"=77}\n          \"BSD Name\" = \"disk3s1\"\n"
     let disks = parse_ioreg_disks(text)
     assert disks.len() == 1 && disks[0].name == "disk0"
     assert disks[0].read == 4096 && disks[0].written == 8192 && disks[0].busy_ms == 5

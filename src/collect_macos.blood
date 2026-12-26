@@ -40,7 +40,7 @@ pub fn parse_processor_ticks(info: [u8], cores: u64) -> Vec<CpuTimes> {
 }
 
 /// Cumulative bytes and busy time of each physical disk, from
-/// `ioreg -c IOBlockStorageDriver -r -w 0`: a driver's `Statistics`, then the disk's `BSD Name`.
+/// `ioreg -c IOBlockStorageDriver -r -l -w 0`: a driver's `Statistics`, then the disk's `BSD Name`.
 pub fn parse_ioreg_disks(text: str) -> Vec<DiskIo> {
     let out: Vec<DiskIo> = []
     let read = 0u64
@@ -48,7 +48,8 @@ pub fn parse_ioreg_disks(text: str) -> Vec<DiskIo> {
     let nanos = 0u64
     let waiting = false
     for line in text.split("\n") {
-        if line.contains("\"Statistics\" = {") {
+        // Volumes further down have statistics of their own, under other names.
+        if line.contains("\"Statistics\" = {") && line.contains("\"Bytes (Read)\"") {
             let inside = line.split("{")
             read = 0
             written = 0
@@ -294,7 +295,7 @@ pub fn read_macos(prev: Sample, mut s: Sample) needs { std.sys.Process, MachSys 
             }
             let _ = MachSys.vm_deallocate(s.mach_task, address, bytes)
         }
-        s.disks = parse_ioreg_disks(output_of("ioreg", ["-c", "IOBlockStorageDriver", "-r", "-w", "0"]))
+        s.disks = parse_ioreg_disks(output_of("ioreg", ["-c", "IOBlockStorageDriver", "-r", "-l", "-w", "0"]))
     }
     if s.host.len() == 0 {
         s.host = output_of("sysctl", ["-n", "kern.hostname"]).trim().clone()
