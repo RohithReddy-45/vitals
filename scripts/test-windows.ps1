@@ -53,3 +53,6 @@ try {
     Expect (($path -split ';') -notcontains (Split-Path $exe)) 'removed from the user PATH'
 }
 finally { Stop-Process -Id $server.Id -Force }
+
+# The last command checked was one meant to fail; its exit status is not the verdict.
+exit 0
