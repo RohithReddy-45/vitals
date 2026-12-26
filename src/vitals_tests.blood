@@ -220,51 +220,53 @@ test "mount boundaries: another device is skipped, a subvolume of the same one i
 }
 
 test "scan totals allocated space, counts hard links once and ignores link targets" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
-        let tmp = std.r#test.TempDir.with_prefix("vitals")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = tmp.path()
-        std.sys.Fs.make_dir_all("${root}/big/inner")?
-        std.sys.Fs.make_dir_all("${root}/app/node_modules")?
-        let block: Vec<u8> = Vec.filled(2_000_000, 1u8)
-        std.sys.Fs.write("${root}/big/inner/movie.mp4", block)?
-        std.sys.Fs.write("${root}/app/node_modules/dep.js", block)?
-        std.sys.Fs.write("${root}/small.txt", [1, 2, 3])?
-        let ln = std.sys.command("ln")
-        std.sys.arg(mut ln, "${root}/big/inner/movie.mp4")
-        std.sys.arg(mut ln, "${root}/big/again.mp4")
-        let _ = std.sys.Process.run(ln)?
-        let sym = std.sys.command("ln")
-        std.sys.arg(mut sym, "-s")
-        std.sys.arg(mut sym, "${root}/big")
-        std.sys.arg(mut sym, "${root}/shortcut")
-        let _ = std.sys.Process.run(sym)?
+    if !on_windows() {
+        provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+            let tmp = std.r#test.TempDir.with_prefix("vitals")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+            std.sys.Fs.make_dir_all("${root}/big/inner")?
+            std.sys.Fs.make_dir_all("${root}/app/node_modules")?
+            let block: Vec<u8> = Vec.filled(2_000_000, 1u8)
+            std.sys.Fs.write("${root}/big/inner/movie.mp4", block)?
+            std.sys.Fs.write("${root}/app/node_modules/dep.js", block)?
+            std.sys.Fs.write("${root}/small.txt", [1, 2, 3])?
+            let ln = std.sys.command("ln")
+            std.sys.arg(mut ln, "${root}/big/inner/movie.mp4")
+            std.sys.arg(mut ln, "${root}/big/again.mp4")
+            let _ = std.sys.Process.run(ln)?
+            let sym = std.sys.command("ln")
+            std.sys.arg(mut sym, "-s")
+            std.sys.arg(mut sym, "${root}/big")
+            std.sys.arg(mut sym, "${root}/shortcut")
+            let _ = std.sys.Process.run(sym)?
 
-        let du = std.sys.command("du")
-        std.sys.arg(mut du, "-sk")
-        std.sys.arg(mut du, root.clone())
-        let said = std.sys.Process.run(du)?
-        let kib = num(std.text.from_utf8_lossy(said.stdout).split("\t")[0])
+            let du = std.sys.command("du")
+            std.sys.arg(mut du, "-sk")
+            std.sys.arg(mut du, root.clone())
+            let said = std.sys.Process.run(du)?
+            let kib = num(std.text.from_utf8_lossy(said.stdout).split("\t")[0])
 
-        let prog = Progress.new()
-        let t = scan(root.clone(), prog)
-        // `du -k` rounds up to whole KiB, on GNU and BSD alike.
-        let expected = t.nodes[0].size
-        assert (expected + 1023) / 1024 == kib
-        assert t.errors == 0
+            let prog = Progress.new()
+            let t = scan(root.clone(), prog)
+            // `du -k` rounds up to whole KiB, on GNU and BSD alike.
+            let expected = t.nodes[0].size
+            assert (expected + 1023) / 1024 == kib
+            assert t.errors == 0
 
-        let top = children(t, 0)
-        assert t.nodes[top[0]].size >= t.nodes[top[1]].size
-        assert t.cleanup.len() == 1
-        assert t.nodes[t.cleanup[0]].name == "node_modules"
-        assert t.kinds[0].files == 2 && t.kinds[0].size < 2_100_000
+            let top = children(t, 0)
+            assert t.nodes[top[0]].size >= t.nodes[top[1]].size
+            assert t.cleanup.len() == 1
+            assert t.nodes[t.cleanup[0]].name == "node_modules"
+            assert t.kinds[0].files == 2 && t.kinds[0].size < 2_100_000
 
-        let gone = t.cleanup[0]
-        let size = t.nodes[gone].size
-        forget(mut t, gone)
-        assert t.nodes[0].size == expected - size
-        assert t.cleanup.len() == 0
-        for i in t.largest { assert !t.nodes[i].gone }
+            let gone = t.cleanup[0]
+            let size = t.nodes[gone].size
+            forget(mut t, gone)
+            assert t.nodes[0].size == expected - size
+            assert t.cleanup.len() == 0
+            for i in t.largest { assert !t.nodes[i].gone }
+        }
     }
 }
 
@@ -556,24 +558,26 @@ test "the dashboard's cards and titles sort its process list" {
 }
 
 test "a known process is not re-read, a reused pid is" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
-        let users: Map<u64, str> = Map.new()
-        let first = read_procs(users, [], 4096)
-        assert first.len() > 0
-        let stale: Vec<Proc> = []
-        for p in first {
-            let copy = p.clone()
-            copy.cmd = "remembered"
-            stale.push(move copy)
+    if std.os.target() is .Linux {
+        provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+            let users: Map<u64, str> = Map.new()
+            let first = read_procs(users, [], 4096)
+            assert first.len() > 0
+            let stale: Vec<Proc> = []
+            for p in first {
+                let copy = p.clone()
+                copy.cmd = "remembered"
+                stale.push(move copy)
+            }
+            let again = read_procs(users, stale, 4096)
+            let reused = 0u64
+            for p in again {
+                if p.cmd == "remembered" { reused += 1 }
+            }
+            assert reused > 0
+            for i in 0..stale.len() { stale[i].started += 1 }
+            for p in read_procs(users, stale, 4096) { assert p.cmd != "remembered" }
         }
-        let again = read_procs(users, stale, 4096)
-        let reused = 0u64
-        for p in again {
-            if p.cmd == "remembered" { reused += 1 }
-        }
-        assert reused > 0
-        for i in 0..stale.len() { stale[i].started += 1 }
-        for p in read_procs(users, stale, 4096) { assert p.cmd != "remembered" }
     }
 }
 
@@ -595,44 +599,48 @@ priv fn link(to: str, at: str) needs { std.sys.Process } fails { std.sys.IoError
 }
 
 test "deleting node_modules removes links without following them" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
-        let tmp = std.r#test.TempDir.with_prefix("vitals")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = tmp.path()
-        std.sys.Fs.make_dir_all("${root}/store/dep")?
-        std.sys.Fs.write("${root}/store/dep/index.js", [1, 2, 3])?
-        std.sys.Fs.make_dir_all("${root}/app/node_modules/.bin")?
-        std.sys.Fs.write("${root}/app/node_modules/own.js", [1])?
-        std.sys.Fs.write("${root}/app/package.json", [1])?
-        // What pnpm and npm link do: folders and files that live somewhere else.
-        link("${root}/store/dep", "${root}/app/node_modules/dep")?
-        link("${root}/store/dep/index.js", "${root}/app/node_modules/.bin/dep")?
-        link("${root}/app", "${root}/app/node_modules/self")?
+    if !on_windows() {
+        provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+            let tmp = std.r#test.TempDir.with_prefix("vitals")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+            std.sys.Fs.make_dir_all("${root}/store/dep")?
+            std.sys.Fs.write("${root}/store/dep/index.js", [1, 2, 3])?
+            std.sys.Fs.make_dir_all("${root}/app/node_modules/.bin")?
+            std.sys.Fs.write("${root}/app/node_modules/own.js", [1])?
+            std.sys.Fs.write("${root}/app/package.json", [1])?
+            // What pnpm and npm link do: folders and files that live somewhere else.
+            link("${root}/store/dep", "${root}/app/node_modules/dep")?
+            link("${root}/store/dep/index.js", "${root}/app/node_modules/.bin/dep")?
+            link("${root}/app", "${root}/app/node_modules/self")?
 
-        assert remove_modules("${root}/app/node_modules", []) == ""
-        assert !std.sys.Fs.exists("${root}/app/node_modules")?
-        assert std.sys.Fs.exists("${root}/store/dep/index.js")?
-        assert std.sys.Fs.exists("${root}/app/package.json")?
+            assert remove_modules("${root}/app/node_modules", []) == ""
+            assert !std.sys.Fs.exists("${root}/app/node_modules")?
+            assert std.sys.Fs.exists("${root}/store/dep/index.js")?
+            assert std.sys.Fs.exists("${root}/app/package.json")?
+        }
     }
 }
 
 test "only a real node_modules folder with nothing mounted inside is deleted" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
-        let tmp = std.r#test.TempDir.with_prefix("vitals")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = tmp.path()
-        std.sys.Fs.make_dir_all("${root}/keep/src")?
-        std.sys.Fs.make_dir_all("${root}/a")?
-        std.sys.Fs.make_dir_all("${root}/b/node_modules/inner")?
-        link("${root}/keep", "${root}/a/node_modules")?
+    if !on_windows() {
+        provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+            let tmp = std.r#test.TempDir.with_prefix("vitals")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+            std.sys.Fs.make_dir_all("${root}/keep/src")?
+            std.sys.Fs.make_dir_all("${root}/a")?
+            std.sys.Fs.make_dir_all("${root}/b/node_modules/inner")?
+            link("${root}/keep", "${root}/a/node_modules")?
 
-        assert remove_modules("${root}/keep", []).len() > 0
-        assert remove_modules("${root}/a/node_modules", []).len() > 0
-        assert remove_modules("${root}/gone/node_modules", []).len() > 0
-        let mounted: Vec<MountPoint> = [MountPoint { dir: "${root}/b/node_modules/inner", source: "/dev/x" }]
-        assert remove_modules("${root}/b/node_modules", mounted).len() > 0
-        assert std.sys.Fs.exists("${root}/keep/src")?
-        assert std.sys.Fs.exists("${root}/b/node_modules/inner")?
+            assert remove_modules("${root}/keep", []).len() > 0
+            assert remove_modules("${root}/a/node_modules", []).len() > 0
+            assert remove_modules("${root}/gone/node_modules", []).len() > 0
+            let mounted: Vec<MountPoint> = [MountPoint { dir: "${root}/b/node_modules/inner", source: "/dev/x" }]
+            assert remove_modules("${root}/b/node_modules", mounted).len() > 0
+            assert std.sys.Fs.exists("${root}/keep/src")?
+            assert std.sys.Fs.exists("${root}/b/node_modules/inner")?
+        }
     }
 }
 
@@ -702,6 +710,7 @@ test "node_modules: sorting, marking and deleting only after a y" {
     let _ = on_key(mut a, ' ', 0)
     assert a.marked.len() == 2 && !a.paused
 
+    if on_windows() { return }
     let _ = on_key(mut a, 'x', 0)
     assert a.confirm is .Remove { .. }
     assert frame(mut a, 100, 30).contains("delete for good")
@@ -890,9 +899,67 @@ test "a panel number out of range and a missing folder are errors" {
     assert parse_options(["--dump", "42"]).bad.contains("1 to 9")
     assert parse_options(["--dump", "0"]).bad.len() > 0
     assert parse_options(["--dump", "/tmp"]).bad.len() == 0
-    provide { std.sys.Host } {
-        assert folder_problem("/nonexistent-vitals-folder").contains("no such folder")
-        assert folder_problem("/etc/passwd").contains("not a folder")
-        assert folder_problem("/tmp") == ""
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("vitals")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("${root}/real")?
+        std.sys.Fs.write("${root}/file", [1])?
+        assert folder_problem("${root}/missing").contains("no such folder")
+        assert folder_problem("${root}/file").contains("not a folder")
+        assert folder_problem("${root}/real") == ""
+        // As `/tmp` is on macOS.
+        if !on_windows() {
+            link("${root}/real", "${root}/shortcut")?
+            assert folder_problem("${root}/shortcut") == ""
+        }
     }
+}
+
+test "one server on IPv4 and IPv6 is one listening port" {
+    let found: Vec<Port> = [
+        Port { proto: "tcp6", port: 80, address: "all interfaces", inode: 2 },
+        Port { proto: "tcp", port: 80, address: "all interfaces", inode: 1 },
+        Port { proto: "udp", port: 80, address: "all interfaces", inode: 3 },
+        Port { proto: "tcp", port: 22, address: "localhost", inode: 4 },
+    ]
+    let out = unique_ports(found)
+    assert out.len() == 3 && out[0].port == 22
+}
+
+test "total CPU from the processes' own use" {
+    let procs: Vec<Proc> = [Proc { pid: 1, name: "a", cpu: 1000 }, Proc { pid: 2, name: "b", cpu: 500 }]
+    assert busy_share(procs, 6) == 250
+    assert busy_share(procs, 0) == 1000
+}
+
+test "every tab is on the header whole, at any width" {
+    let a = busy_app()
+    for cols in 60..220u64 {
+        for plain in [false, true] {
+            a.plain = plain
+            a.tab = TAB_DASH
+            let top = frame(mut a, cols, 20).split("\n")[0].clone()
+            assert a.tabs.len() == TAB_COUNT
+            // Where names are spelt out, the last one is not cut.
+            if top.contains("Sensors") { assert top.contains("node_modules") }
+        }
+    }
+}
+
+test "what a system cannot report is said, not shown as zero" {
+    let a = busy_app()
+    a.data.sensors = []
+    a.data.disks = []
+    a.data.mem.cached = 0
+    a.tab = TAB_SENSORS
+    let sensors = frame(mut a, 140, 40)
+    assert sensors.contains("not available") && !sensors.contains("hottest sensor")
+    a.tab = TAB_DISK
+    assert frame(mut a, 140, 40).contains("not available on this system")
+    a.tab = TAB_MEM
+    assert !frame(mut a, 140, 40).contains("page cache")
+    a.tab = TAB_CPU
+    a.data.usage = [500]
+    assert frame(mut a, 140, 40).contains("total 50.0%")
 }

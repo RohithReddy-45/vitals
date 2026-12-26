@@ -29,10 +29,14 @@ priv fn paint_header(mut g: terminal.Grid, mut a: App, t: Theme, cols: u64) {
         x += 3
     }
     a.tabs.clear()
-    let full = 0u64
-    for i in 0..TAB_COUNT { full += width(tab_name(i)) + 5 }
-    let long = x + full < cols
     let gap = if cols < 80 { 1u64 } else { 2 }
+    // Each tab is its number (or the pill's left end), a space, its icon and its name.
+    let full = 0u64
+    for i in 0..TAB_COUNT {
+        let mark = icon(t, tab_icon(i))
+        full += 2 + width(mark) + width(tab_name(i)) + gap
+    }
+    let long = x + full - gap <= cols
     for i in 0..TAB_COUNT {
         let mark = icon(t, tab_icon(i))
         let number = "${i + 1}"
@@ -42,7 +46,7 @@ priv fn paint_header(mut g: terminal.Grid, mut a: App, t: Theme, cols: u64) {
             if x + width(name) + 6 > cols { break }
             x += pill(mut g, t, x, 0, cols - x, "${mark}${name}", t.accent, t.bg)
         } else {
-            let w = width(number) + width(mark) + width(name) + 2
+            let w = width(number) + width(mark) + width(name) + 1
             if x + w > cols { break }
             x += put(mut g, x, 0, cols - x, number, ink(mix(t.dim, t.bg, 1, 4), t.bg)) + 1
             x += put(mut g, x, 0, cols - x, mark, ink(mix(t.dim, t.accent, 1, 2), t.bg))

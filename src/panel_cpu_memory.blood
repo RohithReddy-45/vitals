@@ -2,7 +2,8 @@ namespace vitals
 
 pub fn paint_cpu(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
     let cores = if a.data.usage.len() > 1 { a.data.usage.len() - 1 } else { 0 }
-    let top_h = std.num.max(body.h * 2 / 5, 6)
+    // With no reading for each core, the total has the whole panel.
+    let top_h = if cores == 0 { body.h } else { std.num.max(body.h * 2 / 5, 6) }
     let total = percent(cpu_total(a))
     let model = a.data.cpu_model.clone()
     let top = card(mut g, t, box_at(body.x, body.y, body.w, top_h), 0xF012A, "total ${total}", model, t.accent)
@@ -60,13 +61,23 @@ pub fn paint_memory(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
     let used = m.total - std.num.min(m.available, m.total)
     memory_row(mut g, t, split, 0, "used", used, m.total, t.bad)
     memory_row(mut g, t, split, 1, "available", m.available, m.total, t.good)
-    memory_row(mut g, t, split, 2, "page cache", m.cached, m.total, t.accent)
-    memory_row(mut g, t, split, 3, "buffers", m.buffers, m.total, t.accent2)
-    memory_row(mut g, t, split, 4, "shared", m.shmem, m.total, t.warn)
-    memory_row(mut g, t, split, 5, "kernel slab", m.slab, m.total, t.teal)
-    memory_row(mut g, t, split, 6, "free", m.free, m.total, t.dim)
+    // Only what this system reports; macOS names two of them differently.
+    let mac = std.os.target() is .MacOs
+    let line = 2u64
+    let extra: Vec<(str, u64, u32)> = [
+        (if mac { "file-backed" } else { "page cache" }, m.cached, t.accent),
+        ("buffers", m.buffers, t.accent2),
+        ("shared", m.shmem, t.warn),
+        (if mac { "wired" } else { "kernel slab" }, m.slab, t.teal),
+        ("free", m.free, t.dim),
+    ]
+    for row in extra {
+        if row.1 == 0 { continue }
+        memory_row(mut g, t, split, line, row.0, row.1, m.total, row.2)
+        line += 1
+    }
     let su = m.swap_total - std.num.min(m.swap_free, m.swap_total)
-    memory_row(mut g, t, split, 8, "swap used", su, m.swap_total, t.peach)
+    memory_row(mut g, t, split, line + 1, "swap used", su, m.swap_total, t.peach)
 
     let y = body.y + top_h
     let rest = body.h - top_h

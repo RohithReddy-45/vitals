@@ -9,6 +9,9 @@ pub const AGE_LOOKS: u64 = 2000
 
 pub const UNKNOWN_AGE: u64 = 1_000_000
 
+/// Archives stamp files with stand-in dates (npm uses 1985), which say nothing about anyone's work.
+pub const FIRST_REAL_DATE: u64 = 631_152_000
+
 pub struct Module {
     node: u64
     /// Days since anything in the project around it changed.
@@ -48,7 +51,10 @@ priv fn newest_change(t: Tree, project: u64) -> u64 needs { std.sys.Fs } {
             }
             match (try std.sys.Fs.lstat(path_of(t, i))) {
                 .Ok(st) => {
-                    if st.modified.ns > 0 { newest = std.num.max(newest, st.modified.ns.to_u64() / 1_000_000_000) }
+                    if st.modified.ns > 0 {
+                        let when = st.modified.ns.to_u64() / 1_000_000_000
+                        if when >= FIRST_REAL_DATE { newest = std.num.max(newest, when) }
+                    }
                 }
                 .Err(_) => {}
             }

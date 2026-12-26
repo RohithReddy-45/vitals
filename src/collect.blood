@@ -581,6 +581,15 @@ pub fn derive_rates(prev: Sample, mut s: Sample) {
             }
         }
     }
+    // macOS gives no CPU totals to compare, and `ps`'s own percentages average over a minute.
+    if s.cpus.len() == 0 && s.cores > 0 && elapsed_ms > 0 { s.usage = [busy_share(s.procs, s.cores)] }
+}
+
+/// The share of the whole machine its processes used, in permille.
+pub fn busy_share(procs: Vec<Proc>, cores: u64) -> u64 {
+    let used = 0u64
+    for p in procs { used += p.cpu }
+    std.num.min(used / std.num.max(cores, 1), 1000)
 }
 
 /// Reads everything cheap and derives rates from `prev`.
@@ -633,30 +642,34 @@ pub fn inherit_owners(mut ports: Vec<Port>, known: Vec<Port>) -> bool {
     fresh
 }
 
+/// One row for each port, protocol and reach: a server on both IPv4 and IPv6 is one server.
+pub fn unique_ports(found: Vec<Port>) -> Vec<Port> {
+    let out: Vec<Port> = []
+    for p in found {
+        let dup = false
+        for i in 0..out.len() {
+            if out[i].port == p.port && out[i].proto[0..3] == p.proto[0..3] && out[i].address == p.address { dup = true }
+        }
+        if !dup { out.push(p.clone()) }
+    }
+    out.sort_by { x, y => x.port.cmp(y.port) }
+    out
+}
+
 /// Listening sockets with their owners. Finding an owner means opening every descriptor of every
 /// process, so on Linux that happens only when a socket not in `known` has appeared.
 pub fn read_ports(procs: Vec<Proc>, known: Vec<Port>) -> Vec<Port> needs { std.sys.Fs, std.sys.Process } {
     if std.os.target() is .Windows {
-        let found = parse_netstat_windows(output_of("netstat", ["-ano"]), procs)
-        found.sort_by { x, y => x.port.cmp(y.port) }
-        return found
+        return unique_ports(parse_netstat_windows(output_of("netstat", ["-ano"]), procs))
     }
     if std.os.target() is .MacOs {
-        let found = parse_lsof(output_of("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"]))
-        found.sort_by { x, y => x.port.cmp(y.port) }
-        return found
+        return unique_ports(parse_lsof(output_of("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"])))
     }
-    let out: Vec<Port> = []
+    let found: Vec<Port> = []
     for proto in ["tcp", "tcp6", "udp", "udp6"] {
-        for p in parse_ports(read_or_empty("/proc/net/${proto}"), proto) {
-            let dup = false
-            for i in 0..out.len() {
-                if out[i].port == p.port && out[i].proto.starts_with(p.proto[0..3]) && out[i].address == p.address { dup = true }
-            }
-            if !dup { out.push(p.clone()) }
-        }
+        for p in parse_ports(read_or_empty("/proc/net/${proto}"), proto) { found.push(p.clone()) }
     }
-    out.sort_by { x, y => x.port.cmp(y.port) }
+    let out = unique_ports(found)
     if inherit_owners(mut out, known) { resolve_owners(mut out, procs) }
     out
 }

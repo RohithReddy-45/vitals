@@ -58,6 +58,7 @@ jobs:
           ./install.ps1 -Version 0.0.23
           "$env:LOCALAPPDATA\Programs\Blood\bin" | Add-Content $env:GITHUB_PATH
       - run: blood pkg fetch
+      - run: blood test
       - run: blood build vitals.main -o vitals.exe
       - name: Print every panel
         shell: pwsh

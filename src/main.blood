@@ -35,7 +35,9 @@ fn is_number(s: str) -> bool {
 
 /// Why `path` cannot be opened as a folder, or "" if it can.
 pub fn folder_problem(path: str) -> str needs { std.sys.Fs } {
-    match (try std.sys.Fs.stat(path)) {
+    // A link to a folder is a folder: macOS keeps `/tmp` behind one.
+    let real = std.sys.Fs.resolve(path) ?? path.clone()
+    match (try std.sys.Fs.stat(real)) {
         .Ok(st) => if st.kind is .Dir { "" } else { "not a folder: ${path}" },
         .Err(_) => "no such folder, or no permission to reach it: ${path}",
     }

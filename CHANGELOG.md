@@ -4,7 +4,7 @@
 
 - `vitals update` installs the latest release over the copy you are running (Linux and macOS).
 
-Fixes from a first run on a Mac:
+Fixes from test runs on a Mac and on Windows:
 
 - Sensors: the kernel was labelled "Linux" on macOS, and the core count showed 0.
 - macOS: thread counts were always 0.
@@ -12,6 +12,12 @@ Fixes from a first run on a Mac:
 - Starting with `--plain`, `--see-through` or `--theme` could save that choice for later launches. If
   icons are still off, press `i` once.
 - `--dump 42` showed the Dashboard, and a folder that does not exist looked empty. Both are errors now.
+- macOS: total CPU now follows what processes used since the last reading, so it reacts at once.
+- The last tab could be cut off at some window widths.
+- One server listening on IPv4 and IPv6 was listed twice on macOS and Windows.
+- Readings a system does not provide (temperatures, disk rates, some memory rows) are left out or
+  marked "not available" instead of showing 0.
+- `node_modules`: the 1985 dates that packages ship with no longer count as when a project changed.
 
 ## 0.2.0 (2026-12-26)
 

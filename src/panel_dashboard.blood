@@ -201,7 +201,7 @@ fn cores_card(mut g: terminal.Grid, a: App, t: Theme, outer: Rect) {
     let cores = if a.data.usage.len() > 1 { a.data.usage.len() - 1 } else { 0 }
     if r.h < 3 || r.w == 0 { return }
     if cores == 0 {
-        put_center(mut g, r.x, r.w, r.y + r.h / 2, "total only here", ink(t.dim, t.panel))
+        put_center(mut g, r.x, r.w, r.y + r.h / 2, "total only", ink(t.dim, t.panel))
         return
     }
     let shown = std.num.min(cores, r.w / 2)

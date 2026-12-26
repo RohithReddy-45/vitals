@@ -70,7 +70,8 @@ end the command with `| sh -s -- --purge` instead. From a downloaded archive or 
 ### Build from source
 
 vitals is written in [Blood](https://github.com/anomalyco/blood). You need Blood 0.0.23 and Clang 16
-or newer.
+or newer. On Windows you also need the Visual Studio Build Tools and the Windows SDK, and Blood's
+`install.ps1` in place of the script below.
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
@@ -165,7 +166,7 @@ Folders marked **careful** may belong to an installed program rather than a proj
 editor extensions and global packages (anything in a hidden or system folder, or with no
 `package.json` beside it). `a` skips them; deleting one can break that program. With pnpm, files are
 shared with its store, so you may get back less than the size shown. Deleting for good is not
-available on Windows yet, and has only been tried on Linux.
+available on Windows yet.
 
 ## Themes
 
@@ -181,8 +182,8 @@ Mirage, GitHub Dark and Synthwave '84. Press `T` to preview them.
 |---|---|
 | Linux x86-64 | Supported. Tested on an Arch-based desktop and in Alpine, Debian, Ubuntu, Fedora, Arch, openSUSE, Rocky, Void, NixOS and BusyBox containers |
 | Linux arm64 | Runs under emulation. Not tried on real hardware |
-| macOS 15+ (Apple silicon) | Preview. Only lightly tested on a Mac |
-| Windows 10/11 x86-64 | No download yet. Builds from source and `--dump` works (checked in CI on Windows Server 2025). The interactive screen is untested on Windows and fails under Wine |
+| macOS 15+ (Apple silicon) | Preview. Built and tried on a virtual Mac running macOS 26, including deleting `node_modules` |
+| Windows 10/11 x86-64 | No download yet. Builds from source; tests run in CI on Windows Server 2025. The screen opens in the old console on Windows Server 2022, with no icons there. It fails under Wine |
 | Intel Macs | Not supported: Blood's standard library does not build for them |
 
 Reports from macOS and Windows are very welcome.

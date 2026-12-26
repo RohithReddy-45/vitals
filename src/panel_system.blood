@@ -30,6 +30,13 @@ pub fn paint_disks(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
 
     let y = body.y + top_h
     let rest = body.h - top_h
+    if a.data.disks.len() == 0 {
+        let empty = card(mut g, t, box_at(0, y, body.w, rest), 0xF02CA, "disk activity", "", t.accent)
+        if empty.h > 0 {
+            put_center(mut g, empty.x, empty.w, empty.y + empty.h / 2, "read and write rates are not available on this system", ink(t.dim, t.panel))
+        }
+        return
+    }
     let dev_h = std.num.min(a.data.disks.len() + 3, rest / 2)
     let chart_h = rest - dev_h
     let half = body.w / 2
@@ -179,7 +186,7 @@ pub fn paint_sensors(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
         ("kernel", kernel_label(a.data.kernel)),
         ("cpu", a.data.cpu_model.clone()),
         ("cores", "${cores}"),
-        ("load", a.data.load.clone()),
+        ("load", if a.data.load.len() > 0 { a.data.load.clone() } else { "not available" }),
         ("uptime", up),
         ("gpu", gpu),
     ]
@@ -201,13 +208,16 @@ pub fn paint_sensors(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
         let _ = put(mut g, b.x, b.y, b.w, a.data.battery, ink(t.text, t.panel))
         meter(mut g, t, b.x, b.y + 1, b.w, a.data.battery_permille, mix(t.panel, level, 3, 5), level, t.panel)
     }
-    if rest > batt_h + 3 {
+    if rest > batt_h + 3 && a.data.sensors.len() > 0 {
         let temp = hottest(a.data.sensors)
         let chart = card(mut g, t, box_at(0, y + batt_h, left, rest - batt_h), 0xF050F, "hottest sensor ${temp}°C", "scale 0-100°C", t.bad)
         graph(mut g, t, chart, a.hist.temp, 100, t.good, t.bad, false)
     }
 
     let r = card(mut g, t, box_at(left, body.y, body.w - left, body.h), 0xF050F, "sensors", "", t.peach)
+    if a.data.sensors.len() == 0 && r.h > 0 {
+        put_center(mut g, r.x, r.w, r.y + r.h / 2, "temperatures and fans are not available here", ink(t.dim, t.panel))
+    }
     // Spread the readings out when there is room to.
     let step = if a.data.sensors.len() * 2 <= r.h { 2u64 } else { 1 }
     for i in 0..a.data.sensors.len() {
