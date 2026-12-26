@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-26)
 
 - A Windows (x86-64) download, with `install.ps1`, `uninstall.ps1` and `vitals update`.
 - ARM Linux is now tested in CI, both a native build and the download.
