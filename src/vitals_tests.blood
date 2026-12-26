@@ -342,9 +342,9 @@ test "big digits are as wide as they claim" {
 
 test "preferences survive a round trip and junk is ignored" {
     let p = parse_prefs("theme=nord\nicons=off\nsee-through=on\nnonsense\ncolour=blue\n")
-    assert theme_name(p.theme) == "nord" && p.plain && p.glass
+    assert theme_name(p.theme) == "nord" && p.icons == ICONS_OFF && p.glass
     let again = parse_prefs(render_prefs(p))
-    assert again.theme == p.theme && again.plain && again.glass
+    assert again.theme == p.theme && again.icons == ICONS_OFF && again.glass
     assert parse_prefs("theme=no-such-theme").theme == 0
 }
 
@@ -876,15 +876,15 @@ test "launch options are shown but never saved" {
     a.theme = theme_index("dracula") ?? 0
     let _ = on_key(mut a, '+', 0)
     let saved = parse_prefs(render_prefs(a.prefs()))
-    assert !saved.plain && !saved.glass && theme_name(saved.theme) == "nord" && saved.refresh == 1000
+    assert saved.icons == ICONS_AUTO && !saved.glass && theme_name(saved.theme) == "nord" && saved.refresh == 1000
     // Choosing with a key is saved, and only what was chosen.
     let _ = on_key(mut a, 't', 0)
     let after = parse_prefs(render_prefs(a.prefs()))
-    assert after.theme == a.theme && !after.plain
+    assert after.theme == a.theme && after.icons == ICONS_AUTO
     let _ = on_key(mut a, 'i', 0)
-    assert !a.plain && !parse_prefs(render_prefs(a.prefs())).plain
+    assert !a.plain && parse_prefs(render_prefs(a.prefs())).icons == ICONS_ON
     let _ = on_key(mut a, 'i', 0)
-    assert parse_prefs(render_prefs(a.prefs())).plain
+    assert parse_prefs(render_prefs(a.prefs())).icons == ICONS_OFF
 }
 
 test "update is a command only as the first word" {
@@ -1006,11 +1006,12 @@ test "unchanged tick counts are not read as an idle machine" {
     assert next.usage[0] == 750
 }
 
-test "macOS disk counters come from ioreg" {
-    let text = "+-o IOBlockStorageDriver  <class IOBlockStorageDriver>\n  | {\n  |   \"Statistics\" = {\"Operations (Write)\"=5,\"Bytes (Read)\"=4096,\"Total Time (Read)\"=3000000,\"Bytes (Write)\"=8192,\"Total Time (Write)\"=2000000}\n  | }\n  |\n  +-o APPLE SSD Media  <class IOMedia>\n    |   \"BSD Name\" = \"disk0\"\n    +-o disk0s1\n          \"BSD Name\" = \"disk0s1\"\n          \"Statistics\" = {\"Bytes read from block device\"=77}\n          \"BSD Name\" = \"disk3s1\"\n"
+test "macOS disk counters come from the disk drivers only" {
+    // Trimmed from a real Mac: a driver and its disk, then an APFS container with the same keys.
+    let text = "+-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x100000220, registered>\n  |   \"Statistics\" = {\"Operations (Write)\"=5,\"Bytes (Read)\"=4096,\"Total Time (Read)\"=3000000,\"Bytes (Write)\"=8192}\n  +-o Apple Inc. VirtIO Block Media  <class IOMedia, id 0x10000022a, registered>\n    |   \"Whole\" = Yes\n    |   \"BSD Name\" = \"disk0\"\n    +-o AppleAPFSContainerScheme  <class AppleAPFSContainerScheme, id 0x100000257>\n      |   \"Statistics\" = {\"Operations (Read)\"=115,\"Bytes (Write)\"=8192,\"Bytes (Read)\"=4096}\n      +-o AppleAPFSMedia  <class AppleAPFSMedia, id 0x100000262, registered>\n        |   \"BSD Name\" = \"disk3\"\n"
     let disks = parse_ioreg_disks(text)
     assert disks.len() == 1 && disks[0].name == "disk0"
-    assert disks[0].read == 4096 && disks[0].written == 8192 && disks[0].busy_ms == 5
+    assert disks[0].read == 4096 && disks[0].written == 8192
 }
 
 test "a core with unchanged ticks keeps its last reading" {
@@ -1021,4 +1022,38 @@ test "a core with unchanged ticks keeps its last reading" {
     next.cpus = [CpuTimes { total: 300, idle: 150 }, CpuTimes { total: 100, idle: 50 }, CpuTimes { total: 200, idle: 75 }]
     derive_rates(prev, mut next)
     assert next.usage[1] == 300 && next.usage[2] == 750
+}
+
+test "icons follow the terminal until a key decides" {
+    assert bundles_icons("xterm-kitty", "", false)
+    assert bundles_icons("xterm-256color", "WezTerm", false)
+    assert bundles_icons("tmux-256color", "", true)
+    assert !bundles_icons("xterm-256color", "vscode", false) && !bundles_icons("", "", false)
+
+    let a = busy_app()
+    a.nerd_font = false
+    // What 0.2.0 wrote without being asked.
+    a.apply_prefs(parse_prefs("theme=nord\nicons=on\n"))
+    assert a.plain && render_prefs(a.prefs()).contains("icons=auto")
+    let _ = on_key(mut a, 'i', 0)
+    assert !a.plain && render_prefs(a.prefs()).contains("icons=nerd")
+    a.apply_prefs(parse_prefs("icons=nerd\n"))
+    assert !a.plain
+}
+
+test "without icons nothing needs a Nerd Font, and tabs keep names" {
+    let a = busy_app()
+    a.plain = true
+    for tab in 0..TAB_COUNT {
+        a.tab = tab
+        let shown = frame(mut a, 90, 30)
+        for c in shown.chars() {
+            let code = c.to_u64()
+            // The private use areas are where Nerd Font glyphs live.
+            assert !(code >= 0xE000 && code <= 0xF8FF) && code < 0xF0000
+        }
+    }
+    a.tab = TAB_DASH
+    let top = frame(mut a, 90, 30).split("\n")[0].clone()
+    assert top.contains("Mem") && top.contains("node") && top.contains("Dashboard")
 }

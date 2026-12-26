@@ -19,6 +19,21 @@ pub const SPACE_CLEANUP: u64 = 3
 
 pub const HISTORY: u64 = 600
 
+/// Tab names for headers too narrow for the full ones, where there are no icons to stand in.
+pub fn short_name(i: u64) -> str {
+    match i {
+        0 => "Dash",
+        1 => "CPU",
+        2 => "Mem",
+        3 => "Disk",
+        4 => "Space",
+        5 => "Net",
+        6 => "Proc",
+        7 => "Sens",
+        _ => "node",
+    }
+}
+
 pub fn tab_name(i: u64) -> str {
     match i {
         0 => "Dashboard",
@@ -99,6 +114,8 @@ pub struct App {
     glass: bool = false
     /// No Nerd Font icons.
     plain: bool = false
+    /// Whether this terminal can be expected to draw them, for when the setting is left to vitals.
+    nerd_font: bool = true
     /// The settings to save. Launch options change what is shown, never this.
     kept: Prefs = Prefs {}
     interval_ms: u64 = 2000

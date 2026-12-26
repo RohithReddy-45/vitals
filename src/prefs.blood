@@ -1,10 +1,15 @@
 /// Settings remembered between runs, in a small `key=value` file.
 namespace vitals
 
+/// `icons=auto`, `nerd` or `off` in the file.
+pub const ICONS_AUTO: u64 = 0
+pub const ICONS_ON: u64 = 1
+pub const ICONS_OFF: u64 = 2
+
 @derive(Copy)
 pub struct Prefs {
     theme: u64 = 0
-    plain: bool = false
+    icons: u64 = 0
     glass: bool = false
     refresh: u64 = 2000
 }
@@ -17,7 +22,7 @@ pub fn parse_prefs(text: str) -> Prefs {
         let value: str = pair[1].trim().clone()
         match pair[0].trim().clone() {
             "theme" => { p.theme = theme_index(value) ?? 0 },
-            "icons" => { p.plain = value == "off" },
+            "icons" => { p.icons = if value == "off" { ICONS_OFF } else if value == "nerd" { ICONS_ON } else { ICONS_AUTO } },
             "see-through" => { p.glass = value == "on" },
             "refresh" => {
                 let ms = num(value)
@@ -31,7 +36,7 @@ pub fn parse_prefs(text: str) -> Prefs {
 
 pub fn render_prefs(p: Prefs) -> str {
     let name = theme_name(p.theme)
-    let icons = if p.plain { "off" } else { "on" }
+    let icons = if p.icons == ICONS_OFF { "off" } else if p.icons == ICONS_ON { "nerd" } else { "auto" }
     let glass = if p.glass { "on" } else { "off" }
     "theme=${name}\nicons=${icons}\nsee-through=${glass}\nrefresh=${p.refresh}\n"
 }
@@ -40,8 +45,28 @@ pub fn App.prefs(a: App) -> Prefs { a.kept }
 
 pub fn App.apply_prefs(mut a: App, p: Prefs) {
     a.theme = p.theme
-    a.plain = p.plain
+    a.plain = if p.icons == ICONS_AUTO { !a.nerd_font } else { p.icons == ICONS_OFF }
     a.glass = p.glass
     a.interval_ms = p.refresh
     a.kept = p
+}
+
+/// Whether the terminal carries its own copy of the icons, whatever font is chosen.
+pub fn bundles_icons(term: str, program: str, own_vars: bool) -> bool {
+    own_vars || term.contains("kitty") || term.contains("ghostty") || program == "WezTerm" || program == "ghostty"
+}
+
+/// A guess at whether Nerd Font icons will draw: no terminal says which font it uses. Wrong
+/// either way, `i` puts it right and is remembered.
+pub fn icons_likely() -> bool needs { std.sys.Env, std.sys.Process } {
+    let term = std.sys.Env.var("TERM") ?? ""
+    // The bare Linux console has neither the icons nor the colours.
+    if term == "linux" { return false }
+    let own = (std.sys.Env.var("KITTY_WINDOW_ID") ?? "").len() > 0 || (std.sys.Env.var("GHOSTTY_RESOURCES_DIR") ?? "").len() > 0
+        || (std.sys.Env.var("WEZTERM_PANE") ?? "").len() > 0
+    if bundles_icons(term, std.sys.Env.var("TERM_PROGRAM") ?? "", own) { return true }
+    // Over SSH the fonts are on the other machine.
+    if (std.sys.Env.var("SSH_CONNECTION") ?? "").len() > 0 { return false }
+    // Linux terminals borrow missing glyphs from any installed font; others do not.
+    std.os.target() is .Linux && output_of("fc-list", [":", "family"]).contains("Nerd")
 }

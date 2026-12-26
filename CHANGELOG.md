@@ -4,6 +4,13 @@
 
 - `vitals update` installs the latest release over the copy you are running (Linux and macOS).
 
+- macOS: load for each core, and disk read and write rates.
+- Without a Nerd Font, vitals no longer prints empty boxes. Icons are on by default only where they
+  will draw (kitty, WezTerm, Ghostty, or Linux with a Nerd Font); elsewhere press `i`. The screen
+  without them has chip-shaped labels, short tab names and coloured markers.
+- Windows: missing process owners and figures show as "-" instead of blank or 0, and long names have
+  more room.
+
 Fixes from test runs on a Mac and on Windows:
 
 - Sensors: the kernel was labelled "Linux" on macOS, and the core count showed 0.

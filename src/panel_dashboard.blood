@@ -234,8 +234,8 @@ pub fn mirrored_network(mut g: terminal.Grid, a: App, t: Theme, r: Rect) {
     let tx_top = window_peak(a.hist.tx, r.w, 1024)
     let rx_peak = rate(rx_top)
     let tx_peak = rate(tx_top)
-    let down = icon(t, 0xF01DA)
-    let up = icon(t, 0xF0552)
+    let down = icon_or(t, 0xF01DA, "↓ ")
+    let up = icon_or(t, 0xF0552, "↑ ")
     row_pair(mut g, r, 0, "${down}${rx}", "peak ${rx_peak}", strong(t.good, t.panel), ink(t.dim, t.panel))
     let inner = r.h - 2
     let half = (inner + 1) / 2
@@ -265,7 +265,7 @@ fn top_card(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect) {
         fill(mut g, box_at(r.x - 1, y, r.w + 2, 1), bg)
         let cpu = a.data.procs[i].cpu
         let color = heat(t, std.num.min(cpu, 1000))
-        let mark = icon(t, process_icon(a.data.procs[i].name, a.data.procs[i].rss))
+        let mark = icon_or(t, process_icon(a.data.procs[i].name, a.data.procs[i].rss), "▪ ")
         let used = put(mut g, r.x, y, 2, mark, ink(series(t, a.data.procs[i].pid), bg))
         let name_w = if meter_w > 0 { r.w - meter_w - 22 } else { r.w - 18 }
         let _ = put(mut g, r.x + used, y, name_w, a.data.procs[i].name, strong(t.title, bg))

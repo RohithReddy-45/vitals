@@ -94,7 +94,7 @@ pub fn paint_memory(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
     for n in 0..std.num.min(keyed.len(), r.h) {
         let i = keyed[n].1
         let line = r.y + n
-        let mark = icon(t, process_icon(a.data.procs[i].name, a.data.procs[i].rss))
+        let mark = icon_or(t, process_icon(a.data.procs[i].name, a.data.procs[i].rss), "▪ ")
         let used_w = put(mut g, r.x, line, 2, mark, ink(series(t, i), t.panel))
         let _ = put(mut g, r.x + used_w, line, 22, a.data.procs[i].name, strong(t.title, t.panel))
         if r.w > 56 {

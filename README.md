@@ -100,8 +100,10 @@ vitals --dump 5 ~         # print one panel as text and exit (panels 1-9, --size
 vitals --help
 ```
 
-A truecolor terminal with a [Nerd Font](https://www.nerdfonts.com) looks best. Without one, press
-`i` or pass `--plain`. The window must be at least 60x16, and the treemap appears from 100 columns.
+A truecolor terminal is best. Icons need a [Nerd Font](https://www.nerdfonts.com): they are on by
+default in kitty, WezTerm and Ghostty, and on Linux when a Nerd Font is installed. Press `i` to turn
+them on or off; the choice is remembered. The window must be at least 60x16, and the treemap appears
+from 100 columns.
 
 ## Panels and keys
 
@@ -206,10 +208,12 @@ Theme, icons, transparency and refresh speed are remembered when you change them
 ```ini
 # ~/.config/vitals/config  (%APPDATA%\vitals\config on Windows)
 theme=catppuccin mocha
-icons=on
+icons=auto
 see-through=off
 refresh=2000
 ```
+
+`icons` is `auto`, `nerd` (always on) or `off`.
 
 **Transparency** stops vitals painting its own background, so a translucent terminal (kitty's
 `background_opacity`, for one) shows through. It changes nothing in an opaque terminal.

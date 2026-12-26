@@ -380,9 +380,9 @@ pub fn main() -> u8 {
         a.home = home_dir()
         a.root = disk_root()
         if std.os.target() is .Linux { read_host(mut a.data) }
+        a.nerd_font = icons_likely()
         let file = prefs_dir()
         a.apply_prefs(parse_prefs(std.sys.Fs.read_text("${file}/config") ?? ""))
-        // The bare Linux console has neither the icons nor the colours.
         if (std.sys.Env.var("TERM") ?? "") == "linux" { a.plain = true }
         if theme_index(o.theme) is .Some(chosen) { a.theme = chosen }
         if o.plain { a.plain = true }

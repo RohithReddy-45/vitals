@@ -314,7 +314,7 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
         a.status = if a.glass { "transparency on: your terminal's own background shows through" } else { "transparency off: solid theme background" }
     } else if code == 'i' {
         a.plain = !a.plain
-        a.kept.plain = a.plain
+        a.kept.icons = if a.plain { ICONS_OFF } else { ICONS_ON }
     } else if code == terminal.KEY_UP || code == 'k' {
         move_selection(mut a, false, 1)
     } else if code == terminal.KEY_DOWN || code == 'j' {

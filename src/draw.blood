@@ -28,6 +28,11 @@ pub fn dot(mut g: terminal.Grid, x: u64, y: u64, code: u32, style: terminal.Styl
     terminal.put_char(mut g, x, y, std.text.Char(code), style)
 }
 
+/// The icon, or `plain` (from a font everyone has) when icons are off.
+pub fn icon_or(t: Theme, code: u32, plain: str) -> str {
+    if t.icons { icon(t, code) } else { plain.clone() }
+}
+
 /// A Nerd Font icon and its trailing space, or nothing when icons are off.
 pub fn icon(t: Theme, code: u32) -> str {
     if !t.icons || code == 0 { return "" }
@@ -74,12 +79,12 @@ pub fn fill(mut g: terminal.Grid, r: Rect, bg: u32) {
 /// A solid label with rounded ends; returns the columns used.
 pub fn pill(mut g: terminal.Grid, t: Theme, x: u64, y: u64, max: u64, label: str, color: u32, behind: u32) -> u64 {
     if max < 4 { return 0 }
-    if !t.icons {
-        return put(mut g, x, y, max, " ${label} ", strong(t.bg, color))
-    }
-    dot(mut g, x, y, 0xE0B6, ink(color, behind))
+    // Rounded ends need a Nerd Font; half blocks, which every font has, still make a chip.
+    let left: u32 = if t.icons { 0xE0B6 } else { 0x2590 }
+    let right: u32 = if t.icons { 0xE0B4 } else { 0x258C }
+    dot(mut g, x, y, left, ink(color, behind))
     let used = put(mut g, x + 1, y, max - 2, label, strong(t.bg, color))
-    dot(mut g, x + 1 + used, y, 0xE0B4, ink(color, behind))
+    dot(mut g, x + 1 + used, y, right, ink(color, behind))
     used + 2
 }
 

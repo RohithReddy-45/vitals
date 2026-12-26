@@ -52,7 +52,7 @@ pub fn paint_disks(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
         let _ = put(mut g, d.x, line2, 16, a.data.disks[i].name, strong(t.title, t.panel))
         let rd = rate(a.data.disks[i].read_rate)
         let wr = rate(a.data.disks[i].write_rate)
-        let busy = percent(a.data.disks[i].busy)
+        let busy = if std.os.target() is .MacOs { "-" } else { percent(a.data.disks[i].busy) }
         put_right(mut g, d.x + 17, d.x + d.w - 23, line2, rd, ink(t.good, t.panel))
         put_right(mut g, d.x + 17, d.x + d.w - 8, line2, wr, ink(t.accent2, t.panel))
         put_right(mut g, d.x + 17, d.x + d.w, line2, busy, ink(heat(t, a.data.disks[i].busy), t.panel))
@@ -73,7 +73,8 @@ pub fn paint_network(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
         let line = r.y + 1 + i
         let mark = if a.data.nets[i].up { "●" } else { "○" }
         let _ = put(mut g, r.x, line, 2, mark, ink(if a.data.nets[i].up { t.good } else { t.dim }, t.panel))
-        let _ = put(mut g, r.x + 2, line, 18, a.data.nets[i].name, strong(t.title, t.panel))
+        let name_w = if r.w >= 110 { 34u64 } else { 18 }
+        let _ = put(mut g, r.x + 2, line, name_w, a.data.nets[i].name, strong(t.title, t.panel))
         let rx = rate(a.data.nets[i].rx_rate)
         let tx = rate(a.data.nets[i].tx_rate)
         let total_rx = human(a.data.nets[i].rx)
@@ -86,8 +87,11 @@ pub fn paint_network(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
 
     let py = y + if_h
     if body.y + body.h < py + 3 { return }
-    let note = "${a.data.ports.len()} open"
-    let p = card(mut g, t, box_at(0, py, body.w, body.y + body.h - py), 0xF048B, "listening ports", note, t.peach)
+    let py_h = body.y + body.h - py
+    // Say so when the window is too short for every port.
+    let fits = (if py_h > 3 { py_h - 3 } else { 0 }) * (if body.w >= 124 { 2 } else { 1 })
+    let note = if a.data.ports.len() > fits { "${a.data.ports.len()} open, ${fits} shown" } else { "${a.data.ports.len()} open" }
+    let p = card(mut g, t, box_at(0, py, body.w, py_h), 0xF048B, "listening ports", note, t.peach)
     row_pair(mut g, p, 0, "PROTO  PORT    REACHABLE FROM    PROCESS", "", ink(t.dim, t.panel), ink(t.dim, t.panel))
     // Ports spill into a second column when one is not enough.
     let per = if p.h > 1 { p.h - 1 } else { 0 }
@@ -154,19 +158,21 @@ pub fn paint_processes(mut g: terminal.Grid, mut a: App, t: Theme, body: Rect) {
         fill(mut g, box_at(r.x - 1, y, r.w + 2, 1), bg)
         if chosen { dot(mut g, r.x - 1, y, 0x258C, ink(t.accent, bg)) }
         put_right(mut g, r.x, r.x + 7, y, "${a.data.procs[i].pid}", ink(t.dim, bg))
-        let _ = put(mut g, r.x + 9, y, 10, a.data.procs[i].user, ink(t.accent2, bg))
+        let user = if a.data.procs[i].user.len() > 0 { a.data.procs[i].user.clone() } else { "-" }
+        let _ = put(mut g, r.x + 9, y, 10, user, ink(t.accent2, bg))
+        let hidden = on_windows() && a.data.procs[i].rss == 0
         let running = a.data.procs[i].state == "R"
         let _ = put(mut g, r.x + 20, y, 1, a.data.procs[i].state, ink(if running { t.good } else { t.dim }, bg))
         put_right(mut g, r.x + 22, r.x + 26, y, "${a.data.procs[i].threads}", ink(t.dim, bg))
         let cpu = a.data.procs[i].cpu
         let color = heat(t, std.num.min(cpu, 1000))
-        put_right(mut g, r.x + 27, r.x + 34, y, "${cpu / 10}.${cpu % 10}", strong(color, bg))
+        put_right(mut g, r.x + 27, r.x + 34, y, if hidden { "-" } else { "${cpu / 10}.${cpu % 10}" }, strong(color, bg))
         meter(mut g, t, r.x + 35, y, 6, std.num.min(cpu, 1000), t.good, color, bg)
-        let mem = human(a.data.procs[i].rss)
+        let mem = if hidden { "-" } else { human(a.data.procs[i].rss) }
         put_right(mut g, r.x + 42, r.x + 52, y, mem, ink(t.text, bg))
-        let mark = icon(t, process_icon(a.data.procs[i].name, a.data.procs[i].rss))
+        let mark = icon_or(t, process_icon(a.data.procs[i].name, a.data.procs[i].rss), "▪ ")
         let _ = put(mut g, r.x + 54, y, 2, mark, ink(series(t, a.data.procs[i].pid), bg))
-        let name_w = if !narrow { 18 } else if r.w > 57 { r.w - 57 } else { 0 }
+        let name_w = if !narrow && a.data.procs[i].cmd.len() > 0 { 18 } else if r.w > 57 { r.w - 57 } else { 0 }
         let _ = put(mut g, r.x + 56, y, name_w, a.data.procs[i].name, strong(t.title, bg))
         if !narrow {
             let _ = put(mut g, r.x + 75, y, r.w - 75, a.data.procs[i].cmd, ink(t.dim, bg))

@@ -19,7 +19,7 @@ priv fn paint_header(mut g: terminal.Grid, mut a: App, t: Theme, cols: u64) {
     fill(mut g, box_at(0, 0, cols, 1), t.bg)
     let x = 1u64
     if cols >= 100 {
-        let mark = icon(t, 0xF05F6)
+        let mark = icon_or(t, 0xF05F6, "♥ ")
         x += put(mut g, x, 0, cols, mark, strong(t.bad, t.bg))
         let letters = ["v", "i", "t", "a", "l", "s"]
         for i in 0..letters.len() {
@@ -37,10 +37,14 @@ priv fn paint_header(mut g: terminal.Grid, mut a: App, t: Theme, cols: u64) {
         full += 2 + width(mark) + width(tab_name(i)) + gap
     }
     let long = x + full - gap <= cols
+    // Without icons a bare number says nothing, so short names stand in while they fit.
+    let terse = 0u64
+    for i in 0..TAB_COUNT { terse += 2 + width(if i == a.tab { tab_name(i) } else { short_name(i) }) + gap }
+    let short = !long && !t.icons && x + terse - gap <= cols
     for i in 0..TAB_COUNT {
         let mark = icon(t, tab_icon(i))
         let number = "${i + 1}"
-        let name = if long || i == a.tab { tab_name(i) } else { "" }
+        let name = if long || i == a.tab { tab_name(i) } else if short { short_name(i) } else { "" }
         let start = x
         if i == a.tab {
             if x + width(name) + 6 > cols { break }
