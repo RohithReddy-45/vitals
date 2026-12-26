@@ -46,6 +46,15 @@ it also adds a launcher entry and icon, so your desktop can list it. Read
 [install.sh](install.sh) first if you prefer, or download an archive from the
 [releases page](https://github.com/RohithReddy-45/vitals/releases) yourself.
 
+On Windows (x86-64), in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/RohithReddy-45/vitals/main/install.ps1 | iex
+```
+
+It verifies the checksum, puts `vitals.exe` in `%LOCALAPPDATA%\Programs\vitals` and adds that folder
+to your PATH. Windows may warn about the program because it is not signed.
+
 ### Update
 
 ```sh
@@ -53,7 +62,7 @@ vitals update
 ```
 
 It installs the latest release over the copy you ran, after checking the download, and keeps your
-settings. Then restart any vitals that is already open. It needs `curl` or `wget`.
+settings. Then restart any vitals that is already open. On Linux and macOS it needs `curl` or `wget`.
 
 Version 0.2.0 and earlier have no `update` command. Run the install command above once instead.
 
@@ -66,6 +75,14 @@ curl -fsSL https://raw.githubusercontent.com/RohithReddy-45/vitals/main/uninstal
 It removes the program, launcher entry and icon, and keeps your settings. To delete those as well,
 end the command with `| sh -s -- --purge` instead. From a downloaded archive or a clone, run
 `sh uninstall.sh`.
+
+On Windows:
+
+```powershell
+irm https://raw.githubusercontent.com/RohithReddy-45/vitals/main/uninstall.ps1 | iex
+```
+
+Set `$env:VITALS_PURGE = '1'` first to delete your settings too.
 
 ### Build from source
 
@@ -184,9 +201,9 @@ Mirage, GitHub Dark and Synthwave '84. Press `T` to preview them.
 | System | State |
 |---|---|
 | Linux x86-64 | Supported. Tested on an Arch-based desktop and in Alpine, Debian, Ubuntu, Fedora, Arch, openSUSE, Rocky, Void, NixOS and BusyBox containers |
-| Linux arm64 | Runs under emulation. Not tried on real hardware |
+| Linux arm64 | Builds and tests pass in CI on GitHub's ARM runners, and the download runs there. Not tried on a desktop |
 | macOS 15+ (Apple silicon) | Preview. Built and tried on a virtual Mac running macOS 26, including deleting `node_modules` |
-| Windows 10/11 x86-64 | No download yet. Builds from source; tests run in CI on Windows Server 2025. The screen opens in the old console on Windows Server 2022, with no icons there. It fails under Wine |
+| Windows 10/11 x86-64 | Preview. The download is installed, updated and removed in CI on Windows Server 2025, and tried on Windows Server 2022, not yet on Windows 10 or 11. Deleting `node_modules` for good is not available |
 | Intel Macs | Not supported: Blood's standard library does not build for them |
 
 Reports from macOS and Windows are very welcome.

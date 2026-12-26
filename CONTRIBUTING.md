@@ -63,7 +63,8 @@ Do not commit binaries or `dist/`. By contributing you agree that your work is r
 
 1. Set the same version in `package.blood` and `src/main.blood`, and update `CHANGELOG.md`.
 2. Write `docs/release-notes/vX.Y.Z.md`.
-3. Run `scripts/package.sh`, which builds `dist/release/` with checksums (needs `zig`).
+3. Run `scripts/package.sh`, which builds `dist/release/` with checksums (needs `zig` and `zip`).
+   CI builds the same files on every change and runs them on Windows and ARM Linux.
 4. Publish:
 
 ```sh

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A Windows (x86-64) download, with `install.ps1`, `uninstall.ps1` and `vitals update`.
+- ARM Linux is now tested in CI, both a native build and the download.
+
 ## 0.2.2 (2026-12-26)
 
 - The `node_modules` list no longer fills up with folders nobody would delete: those in a trash,
