@@ -194,9 +194,9 @@ What each system provides:
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
-| Per-core CPU | yes | total only | yes |
+| Per-core CPU | yes | yes | yes |
 | Temperatures and fans | yes | no | no |
-| Disk read and write rates | yes | no | no |
+| Disk read and write rates | yes | yes | no |
 | GPU | Intel clock speed, AMD load | no | no |
 | Sizes in Space | allocated blocks | allocated blocks | file lengths |
 | Trash | `gio`, else the freedesktop trash | the Mac's Trash | Recycle Bin |
