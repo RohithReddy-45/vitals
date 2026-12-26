@@ -91,14 +91,14 @@ jobs:
           for tab in 1 2 3 4 6 7 8; do ./vitals --dump "$tab" --size 130x34; done
           ./vitals --dump 5 --size 130x34 "$PWD"
           ./vitals --dump 9 --size 130x34 "$PWD"
-      - name: CPU under load, beside the system's own figure
+      - name: CPU under partial load, beside the system's own figure
         run: |
+          sleep 45
           yes >/dev/null & one=$!
-          yes >/dev/null & two=$!
           sleep 8
-          for i in 1 2 3; do ./vitals --dump 2 --size 130x24 | grep -o 'total [0-9.]*%'; done
-          top -l 2 -s 2 -n 0 | grep 'CPU usage'
-          kill $one $two
+          for i in 1 2 3 4 5 6; do ./vitals --dump 2 --size 130x24 | grep -o 'total [0-9.]*%'; sleep 1; done
+          top -l 4 -s 3 -n 0 | grep 'CPU usage'
+          kill $one
       - name: Listening ports, beside lsof's own list
         run: |
           python3 -m http.server 8765 >/dev/null 2>&1 & server=$!
