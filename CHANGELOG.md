@@ -12,7 +12,9 @@ Fixes from test runs on a Mac and on Windows:
 - Starting with `--plain`, `--see-through` or `--theme` could save that choice for later launches. If
   icons are still off, press `i` once.
 - `--dump 42` showed the Dashboard, and a folder that does not exist looked empty. Both are errors now.
-- macOS: total CPU now follows what processes used since the last reading, so it reacts at once.
+- macOS: total CPU comes from the kernel's counters, so it reacts at once and includes system time.
+- macOS: port owners are no longer cut to nine letters.
+- The Dashboard keeps the figures beside its rings in windows from about 120 columns.
 - The last tab could be cut off at some window widths.
 - One server listening on IPv4 and IPv6 was listed twice on macOS and Windows.
 - Readings a system does not provide (temperatures, disk rates, some memory rows) are left out or

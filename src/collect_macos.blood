@@ -1,6 +1,24 @@
 /// macOS readers, built on the tools every Mac ships with. Parsers take text for testing.
 namespace vitals
 
+/// The kernel's own CPU tick counters: `ps` only has per-process figures, which miss the time
+/// charged to no process.
+pub extern service MachSys {
+    @target(os: "macos")
+    fn mach_host_self() -> u32 = "mach_host_self";
+    @target(os: "macos")
+    fn host_statistics(host: u32, flavor: i32, @ptr mut info: [u8], mut count: u32) -> i32 = "host_statistics";
+}
+
+/// `HOST_CPU_LOAD_INFO`
+const CPU_LOAD: i32 = 3
+
+/// Four 32-bit tick counts for all CPUs together: user, system, idle, nice.
+pub fn parse_host_ticks(info: [u8]) -> CpuTimes {
+    let idle = le32(info, 8)
+    CpuTimes { total: le32(info, 0) + le32(info, 4) + idle + le32(info, 12), idle }
+}
+
 /// The standard output of `program args...`, or an empty string if it fails.
 pub fn output_of(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
     let cmd = std.sys.command(program)
@@ -196,13 +214,19 @@ pub fn parse_lsof(text: str) -> Vec<Port> {
         if local.len() < 2 { continue }
         out.push(Port {
             proto: "tcp", port: num(local[local.len() - 1]), address: address_of(w[8]), inode: 0,
-            owner: "${w[0]} (${w[1]})",
+            owner: "${w[0].replace("\\x20", " ")} (${w[1]})",
         })
     }
     out
 }
 
-pub fn read_macos(prev: Sample, mut s: Sample) needs { std.sys.Process } {
+pub fn read_macos(prev: Sample, mut s: Sample) needs { std.sys.Process, MachSys } {
+    if std.os.target() is .MacOs {
+        if s.mach_host == 0 { s.mach_host = MachSys.mach_host_self() }
+        let info: [u8; 16] = [0; 16]
+        let words_back = 4u32
+        if MachSys.host_statistics(s.mach_host, CPU_LOAD, mut info, mut words_back) == 0 { s.cpus = [parse_host_ticks(info)] }
+    }
     if s.host.len() == 0 {
         s.host = output_of("sysctl", ["-n", "kern.hostname"]).trim().clone()
         s.kernel = output_of("sysctl", ["-n", "kern.osrelease"]).trim().clone()

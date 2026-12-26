@@ -2,7 +2,7 @@
 namespace vitals
 
 pub fn age(days: u64) -> str {
-    if days == UNKNOWN_AGE { "" } else if days == 0 { "today" } else if days < 60 { "${days}d" } else if days < 730 { "${days / 30}mo" } else { "${days / 365}y" }
+    if days == UNKNOWN_AGE { "unknown" } else if days == 0 { "today" } else if days < 60 { "${days}d" } else if days < 730 { "${days / 30}mo" } else { "${days / 365}y" }
 }
 
 /// The `node_modules` folders, each named after the project that holds it.

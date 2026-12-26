@@ -131,7 +131,12 @@ fn headline(mut g: terminal.Grid, a: App, t: Theme, r: Rect, rings: u64) {
     }
 
     let w = r.w / 4
-    let fit = ring_that_fits(rings, if w > 4 { w - 4 } else { 0 }, t.aspect)
+    let room = if w > 4 { w - 4 } else { 0 }
+    // A smaller ring that leaves space for the figures beside it beats a big one without them.
+    // Two columns separate the ring from the figures; in a tighter card their words give way first.
+    let roomy = ring_that_fits(rings, if room > FACTS_WIDTH + 2 { room - FACTS_WIDTH - 2 } else { 0 }, t.aspect)
+    let tight = ring_that_fits(rings, if room > FACTS_WIDTH { room - FACTS_WIDTH } else { 0 }, t.aspect)
+    let fit = if roomy >= 5 { roomy } else if tight >= 5 { tight } else { ring_that_fits(rings, room, t.aspect) }
     // Only what this system reports: Windows has no load average, and only Linux has clocks.
     let cpu_facts: Vec<(str, str)> = []
     if a.data.load.len() > 0 { cpu_facts.push((load1, "load")) }

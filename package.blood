@@ -7,7 +7,7 @@ Package {
             "NtQuerySystemInformation", "GlobalMemoryStatusEx", "GetTickCount64", "CreateToolhelp32Snapshot",
             "Process32FirstW", "Process32NextW", "OpenProcess", "GetProcessTimes", "K32GetProcessMemoryInfo",
             "CloseHandle", "GetLogicalDrives", "GetDriveTypeW", "GetDiskFreeSpaceExW", "GetIfTable",
-            "GetSystemPowerStatus",
+            "GetSystemPowerStatus", "mach_host_self", "host_statistics",
         ]
         windows: Link { libs: ["ntdll", "iphlpapi"] }
     }

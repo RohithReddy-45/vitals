@@ -963,3 +963,26 @@ test "what a system cannot report is said, not shown as zero" {
     a.data.usage = [500]
     assert frame(mut a, 140, 40).contains("total 50.0%")
 }
+
+test "macOS CPU ticks, and port owners with spaces" {
+    let info: [u8; 16] = [0; 16]
+    // user 30, system 20, idle 250 + 1 * 256, nice 0
+    info[0] = 30
+    info[4] = 20
+    info[8] = 250
+    info[9] = 1
+    let ticks = parse_host_ticks(info)
+    assert ticks.idle == 506 && ticks.total == 556
+    let ports = parse_lsof("COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nControl\\x20Center 77 me 20u IPv4 0x1 0t0 TCP *:7000 (LISTEN)\n")
+    assert ports.len() == 1 && ports[0].owner == "Control Center (77)"
+}
+
+test "the dashboard keeps its figures at ordinary widths" {
+    let a = busy_app()
+    for cols in [124u64, 125, 140, 160, 200] {
+        for rows in [24u64, 30, 40] {
+            let shown = frame(mut a, cols, rows)
+            assert shown.contains("load") && shown.contains("used") && shown.contains("free")
+        }
+    }
+}

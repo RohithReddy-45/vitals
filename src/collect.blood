@@ -104,6 +104,8 @@ pub struct Sample {
     battery_permille: u64 = 0
     gpu: str = ""
     at_ns: u64 = 0
+    /// The handle macOS CPU counters are asked through, fetched once.
+    mach_host: u32 = 0
     /// Logical CPUs, where the system says; 0 means count the per-core readings.
     cores: u64 = 0
     /// Bytes in a memory page: 4 KiB on most machines, 16 or 64 KiB on some ARM kernels.
@@ -593,12 +595,15 @@ pub fn busy_share(procs: Vec<Proc>, cores: u64) -> u64 {
 }
 
 /// Reads everything cheap and derives rates from `prev`.
-pub fn take_sample(prev: Sample, users: Map<u64, str>) -> Sample needs { std.sys.Fs, std.sys.Process, std.sys.Env, WinSys } {
+pub fn take_sample(
+    prev: Sample, users: Map<u64, str>,
+) -> Sample needs { std.sys.Fs, std.sys.Process, std.sys.Env, WinSys, MachSys } {
     let s = Sample { at_ns: std.perf.now_ns() }
     s.host = prev.host.clone()
     s.kernel = prev.kernel.clone()
     s.cpu_model = prev.cpu_model.clone()
     s.page = prev.page
+    s.mach_host = prev.mach_host
     s.volumes = prev.volumes.clone()
     s.ports = prev.ports.clone()
     if std.os.target() is .Windows {
@@ -663,7 +668,7 @@ pub fn read_ports(procs: Vec<Proc>, known: Vec<Port>) -> Vec<Port> needs { std.s
         return unique_ports(parse_netstat_windows(output_of("netstat", ["-ano"]), procs))
     }
     if std.os.target() is .MacOs {
-        return unique_ports(parse_lsof(output_of("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"])))
+        return unique_ports(parse_lsof(output_of("lsof", ["+c", "0", "-nP", "-iTCP", "-sTCP:LISTEN"])))
     }
     let found: Vec<Port> = []
     for proto in ["tcp", "tcp6", "udp", "udp6"] {

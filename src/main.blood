@@ -167,7 +167,7 @@ fn scanner(
 fn run_loop(
     mut a: App, mut h: terminal.Host, mut u: terminal.Screen,
     requests: std.sync.Channel<Job>, results: std.sync.Channel<Outcome>, spent: std.sync.Channel<Tree>, prog: Progress,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Env, WinSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Env, WinSys, MachSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let users = read_users()
     let buf: [u8; 1024] = [0; 1024]
     let next_sample = 0u64
@@ -316,7 +316,7 @@ fn save_prefs(text: str) needs { std.sys.Fs, std.sys.Env } {
 /// Fills `a` with two samples so rates exist, then paints one frame as text.
 fn dump(
     mut a: App, o: Options,
-) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, WinSys, std.os.Libc, std.tasks.Tasks } {
+) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, WinSys, MachSys, std.os.Libc, std.tasks.Tasks } {
     let users = read_users()
     let first = Sample {}
     read_host(mut first)
@@ -348,7 +348,7 @@ fn dump(
 
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.tasks.PoolTasks, WinSys,
+        std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.tasks.PoolTasks, WinSys, MachSys,
     } {
         let o = parse_options(std.os.args())
         if o.help {
