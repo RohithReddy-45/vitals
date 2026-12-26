@@ -986,3 +986,19 @@ test "the dashboard keeps its figures at ordinary widths" {
         }
     }
 }
+
+test "unchanged tick counts are not read as an idle machine" {
+    let ticks = CpuTimes { total: 5000, idle: 1000 }
+    let prev = Sample { at_ns: 1_000_000_000 }
+    prev.cpus = [ticks]
+    prev.usage = [640]
+    let same = Sample { at_ns: 1_400_000_000 }
+    same.cpus = [ticks]
+    derive_rates(prev, mut same)
+    assert same.usage[0] == 640
+
+    let next = Sample { at_ns: 1_800_000_000 }
+    next.cpus = [CpuTimes { total: 5100, idle: 1025 }]
+    derive_rates(same, mut next)
+    assert next.usage[0] == 750
+}

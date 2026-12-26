@@ -541,7 +541,18 @@ fn read_linux(prev: Sample, mut s: Sample, users: Map<u64, str>) needs { std.sys
 /// Turns counters into rates and CPU shares against the previous sample.
 pub fn derive_rates(prev: Sample, mut s: Sample) {
     let elapsed_ms = if prev.at_ns == 0 || s.at_ns <= prev.at_ns { 0 } else { (s.at_ns - prev.at_ns) / 1_000_000 }
-    if s.cpus.len() > 0 { s.usage = cpu_usage(prev.cpus, s.cpus) }
+    if s.cpus.len() > 0 {
+        // macOS can hand out the same tick counts twice in a row, which is no news, not an idle
+        // machine.
+        let stuck = prev.cpus.len() > 0 && s.cpus[0].total == prev.cpus[0].total
+        s.usage = if !stuck {
+            cpu_usage(prev.cpus, s.cpus)
+        } else if prev.usage.len() > 0 && prev.usage[0] > 0 {
+            prev.usage.clone()
+        } else {
+            [busy_share(s.procs, s.cores)]
+        }
+    }
 
     for i in 0..s.nets.len() {
         if elapsed_ms == 0 { continue }

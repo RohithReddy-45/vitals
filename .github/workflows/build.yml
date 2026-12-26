@@ -99,3 +99,10 @@ jobs:
           for i in 1 2 3; do ./vitals --dump 2 --size 130x24 | grep -o 'total [0-9.]*%'; done
           top -l 2 -s 2 -n 0 | grep 'CPU usage'
           kill $one $two
+      - name: Listening ports, beside lsof's own list
+        run: |
+          python3 -m http.server 8765 >/dev/null 2>&1 & server=$!
+          sleep 3
+          lsof +c 0 -nP -iTCP -sTCP:LISTEN || echo "lsof exit $?"
+          ./vitals --dump 6 --size 130x40 | sed -n '/listening ports/,$p' | head -10
+          kill $server
