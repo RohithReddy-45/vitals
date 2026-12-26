@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-26)
 
 - Windows: `node_modules` can be deleted for good, as on Linux and macOS.
 - Windows: protected processes show CPU and memory, processes show their state and owner, and disks
