@@ -3,6 +3,12 @@ namespace vitals
 
 pub fn on_windows() -> bool { std.os.target() is .Windows }
 
+/// Gives a colour terminal all the colours. The old Windows console says nothing about itself and
+/// is taken for a 16-colour one, though every Windows that runs vitals draws full colour.
+pub fn full_colour(mut caps: terminal.Caps) {
+    if !(caps.color is .Mono) { caps.color = terminal.ColorDepth.Truecolor }
+}
+
 /// Windows refuses to say anything about protected processes; they read as zero.
 pub fn unreadable(p: Proc) -> bool { on_windows() && p.rss == 0 }
 

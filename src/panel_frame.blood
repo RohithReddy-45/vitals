@@ -228,6 +228,7 @@ priv fn see_through(mut g: terminal.Grid, t: Theme, cols: u64, rows: u64) {
 pub fn paint(mut g: terminal.Grid, mut a: App, cols: u64, rows: u64) {
     let t = theme_at(a.theme)
     t.icons = !a.plain
+    t.coarse = a.coarse
     t.aspect = a.aspect
     fill(mut g, box_at(0, 0, cols, rows), t.bg)
     if cols < 60 || rows < 16 {

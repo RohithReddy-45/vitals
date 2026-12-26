@@ -4,6 +4,8 @@
 
 - A Windows (x86-64) download, with `install.ps1`, `uninstall.ps1` and `vitals update`.
 - ARM Linux is now tested in CI, both a native build and the download.
+- Windows: the old console gets full colour instead of a bright blue 16-colour version, and no
+  boxes where small bars should be.
 
 ## 0.2.2 (2026-12-26)
 

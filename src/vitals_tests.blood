@@ -1097,3 +1097,28 @@ test "a scan counts what it leaves off the node_modules list" {
         assert path_of(t, t.modules[0].node).ends_with("/app/node_modules")
     }
 }
+
+test "a colour console gets full colour, and no colour stays none" {
+    let console = terminal.caps_for_env("", "", .None, .None, false)
+    full_colour(mut console)
+    assert console.color is .Truecolor
+    let quiet = terminal.caps_for_env("", "", .None, .None, true)
+    full_colour(mut quiet)
+    assert quiet.color is .Mono
+}
+
+test "the old console is drawn with blocks its font has" {
+    let a = busy_app()
+    a.plain = true
+    a.coarse = true
+    for tab in 0..TAB_COUNT {
+        a.tab = tab
+        for c in frame(mut a, 130, 40).chars() {
+            let code = c.to_u64()
+            // Of the block shapes only the full block and the halves.
+            assert !(code >= 0x2581 && code <= 0x2587 && code != 0x2584)
+            assert !(code >= 0x2589 && code <= 0x258F && code != 0x258C)
+            assert !(code >= 0x2596 && code <= 0x259F)
+        }
+    }
+}

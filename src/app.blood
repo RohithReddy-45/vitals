@@ -116,6 +116,8 @@ pub struct App {
     plain: bool = false
     /// Whether this terminal can be expected to draw them, for when the setting is left to vitals.
     nerd_font: bool = true
+    /// Draw with whole and half blocks only.
+    coarse: bool = false
     /// The settings to save. Launch options change what is shown, never this.
     kept: Prefs = Prefs {}
     interval_ms: u64 = 2000

@@ -75,11 +75,11 @@ fn paint_treemap(mut g: terminal.Grid, a: App, t: Theme, outer: Rect) {
             let shade = mix(top, low, row, std.num.max(area.h, 2) - 1)
             let y = area.y + row
             fill(mut g, box_at(area.x, y, area.w, 1), shade)
-            if area.w > 1 {
+            if area.w > 1 && !t.coarse {
                 terminal.put_eighth_h(mut g, area.x + area.w - 1, y, 6, ink(shade, t.panel))
             }
         }
-        if area.h >= 2 && area.w >= 2 {
+        if area.h >= 2 && area.w >= 2 && !t.coarse {
             for x in area.x..area.x + area.w - 1 { terminal.put_eighth_v(mut g, x, area.y, 6, ink(top, t.panel)) }
             // The corner is both edges at once.
             dot(mut g, area.x + area.w - 1, area.y, 0x2596, ink(top, t.panel))

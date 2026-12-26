@@ -388,6 +388,8 @@ pub fn main() -> u8 {
         a.root = disk_root()
         if std.os.target() is .Linux { read_host(mut a.data) }
         a.nerd_font = icons_likely()
+        // Windows Terminal draws every block shape itself; the old console relies on its font.
+        a.coarse = on_windows() && (std.sys.Env.var("WT_SESSION") ?? "").len() == 0
         let file = prefs_dir()
         a.apply_prefs(parse_prefs(std.sys.Fs.read_text("${file}/config") ?? ""))
         if (std.sys.Env.var("TERM") ?? "") == "linux" { a.plain = true }
@@ -406,7 +408,9 @@ pub fn main() -> u8 {
             return 2
         }
         let ws = h.size()
-        let u = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, ws.ws_col, ws.ws_row)
+        let caps = terminal.caps_from_env()
+        if on_windows() { full_colour(mut caps) }
+        let u = terminal.Screen.from_caps(caps, ui.tokens.Theme.Dark, ws.ws_col, ws.ws_row)
 
         let prog = Progress.new()
         let requests: std.sync.Channel<Job> = std.sync.Channel.new(8)

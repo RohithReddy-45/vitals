@@ -19,6 +19,8 @@ pub struct Theme {
     bad: u32
     select: u32
     icons: bool = true
+    /// The font has only whole and half blocks, as the old Windows console's does.
+    coarse: bool = false
     /// Cell height over cell width, in hundredths, so that rings come out round.
     aspect: u64 = 200
 }

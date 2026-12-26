@@ -151,6 +151,10 @@ pub fn column(mut g: terminal.Grid, t: Theme, x: u64, y: u64, w: u64, h: u64, pe
         let level = h - 1 - row
         let filled = if eighths >= (level + 1) * 8 { 8u64 } else if eighths > level * 8 { eighths - level * 8 } else { 0 }
         let color = heat(t, (level + 1) * 1000 / h)
+        if t.coarse && filled > 0 {
+            // To the nearest half, but the foot of a bar never vanishes.
+            filled = if filled >= 6 { 8 } else if filled >= 2 || level == 0 { 4 } else { 0 }
+        }
         for i in 0..w {
             terminal.put_eighth_v(mut g, x + i, y + row, filled.to_u8(), ink(color, slot))
         }
