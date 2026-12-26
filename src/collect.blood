@@ -104,10 +104,17 @@ pub struct Sample {
     battery_permille: u64 = 0
     gpu: str = ""
     at_ns: u64 = 0
+    /// Logical CPUs, where the system says; 0 means count the per-core readings.
+    cores: u64 = 0
     /// Bytes in a memory page: 4 KiB on most machines, 16 or 64 KiB on some ARM kernels.
     page: u64 = 4096
     /// When the sensors and battery were last read.
     sensed_ns: u64 = 0
+}
+
+/// How many logical CPUs there are, or 0 if unknown.
+pub fn core_count(s: Sample) -> u64 {
+    if s.cores > 0 { s.cores } else if s.usage.len() > 1 { s.usage.len() - 1 } else { 0 }
 }
 
 /// Space- and tab-separated fields of `line`.
@@ -588,7 +595,7 @@ pub fn take_sample(prev: Sample, users: Map<u64, str>) -> Sample needs { std.sys
     if std.os.target() is .Windows {
         read_windows(mut s)
     } else if std.os.target() is .MacOs {
-        read_macos(mut s)
+        read_macos(prev, mut s)
     } else {
         read_linux(prev, mut s, users)
     }

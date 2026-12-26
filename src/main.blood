@@ -21,8 +21,24 @@ pub struct Options {
     theme: str = ""
     plain: bool = false
     modules: bool = false
+    update: bool = false
     glass: bool = false
     bad: str = ""
+}
+
+fn is_number(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) < '0' || s.byte(i) > '9' { return false }
+    }
+    s.len() > 0
+}
+
+/// Why `path` cannot be opened as a folder, or "" if it can.
+pub fn folder_problem(path: str) -> str needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)) {
+        .Ok(st) => if st.kind is .Dir { "" } else { "not a folder: ${path}" },
+        .Err(_) => "no such folder, or no permission to reach it: ${path}",
+    }
 }
 
 pub fn parse_options(args: Vec<str>) -> Options {
@@ -31,6 +47,12 @@ pub fn parse_options(args: Vec<str>) -> Options {
     while i < args.len() {
         let arg = args[i].clone()
         let value = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        // A command, so only as the first word; `./update` still opens a folder of that name.
+        if i == 0 && arg == "update" {
+            o.update = true
+            if args.len() > 1 { o.bad = "update takes nothing after it" }
+            break
+        }
         match arg {
             "--help" | "-h" => { o.help = true },
             "--version" | "-V" => { o.version = true },
@@ -51,6 +73,9 @@ pub fn parse_options(args: Vec<str>) -> Options {
                 let n = num(value)
                 if n >= 1 && n <= TAB_COUNT {
                     o.tab = n - 1
+                    i += 1
+                } else if is_number(value) {
+                    o.bad = "--dump takes a panel from 1 to ${TAB_COUNT}, not ${value}"
                     i += 1
                 }
             }
@@ -78,6 +103,7 @@ vitals: system monitor and disk space explorer
 Early alpha, built with Blood, which is itself pre-alpha: expect bugs and breaking changes.
 
 usage: vitals [options] [DIR]    open the monitor (DIR: open Space and scan it)
+       vitals update              install the latest release over this copy
        vitals --dump [1-9] [--size WxH] [DIR]
                                  print one frame as plain text and exit
 
@@ -335,9 +361,18 @@ pub fn main() -> u8 {
             std.sys.Stdio.write_out("vitals ${VERSION}\n") ?? ()
             return 0
         }
+        if o.update { return self_update() }
         if o.themes {
             for name in theme_names() { std.sys.Stdio.write_out("${name}\n") ?? () }
             return 0
+        }
+        if o.path.len() > 0 {
+            // Scanning something that is not there would only look like an empty folder.
+            let problem = folder_problem(o.path)
+            if problem.len() > 0 {
+                std.sys.Stdio.eprintln("vitals: ${problem}")
+                return 2
+            }
         }
         let a = App {}
         a.home = home_dir()

@@ -838,3 +838,61 @@ test "a delete confirmation shows the end of a long path, and a partial scan say
     a.confirm = .Remove { size: 100, careful: 0 }
     assert frame(mut a, 80, 24).contains("my-project/node_modules")
 }
+
+test "macOS threads are counted one row each, and cores need no per-core reading" {
+    let listing = "USER   PID   TT   %CPU STAT PRI     STIME     UTIME COMMAND\nroot     1   ??    0.0 S    31T   0:00.00   0:00.00 /sbin/launchd\n         1         0.0 S    37T   0:00.00   0:00.00 \nme     501 s000    0.1 S    31T   0:00.01   0:00.02 /bin/zsh\n         1         0.0 S    37T   0:00.00   0:00.00 \n"
+    let threads = parse_ps_threads(listing)
+    assert (threads.lookup(1) ?? 0) == 3 && (threads.lookup(501) ?? 0) == 1
+    let mac = Sample { cores: 12 }
+    mac.usage = [500]
+    assert core_count(mac) == 12
+    let linux = Sample {}
+    linux.usage = [500, 400, 600]
+    assert core_count(linux) == 2
+    assert core_count(Sample {}) == 0
+}
+
+test "the dashboard counts processes, not running ones" {
+    let a = busy_app()
+    let shown = frame(mut a, 140, 40)
+    assert shown.contains("80 processes") && !shown.contains("80 running")
+}
+
+test "launch options are shown but never saved" {
+    let a = busy_app()
+    a.apply_prefs(parse_prefs("theme=nord\nicons=on\nsee-through=off\nrefresh=2000\n"))
+    // As `--plain --see-through --theme dracula` leave it.
+    a.plain = true
+    a.glass = true
+    a.theme = theme_index("dracula") ?? 0
+    let _ = on_key(mut a, '+', 0)
+    let saved = parse_prefs(render_prefs(a.prefs()))
+    assert !saved.plain && !saved.glass && theme_name(saved.theme) == "nord" && saved.refresh == 1000
+    // Choosing with a key is saved, and only what was chosen.
+    let _ = on_key(mut a, 't', 0)
+    let after = parse_prefs(render_prefs(a.prefs()))
+    assert after.theme == a.theme && !after.plain
+    let _ = on_key(mut a, 'i', 0)
+    assert !a.plain && !parse_prefs(render_prefs(a.prefs())).plain
+    let _ = on_key(mut a, 'i', 0)
+    assert parse_prefs(render_prefs(a.prefs())).plain
+}
+
+test "update is a command only as the first word" {
+    assert parse_options(["update"]).update
+    assert parse_options(["update", "now"]).bad.len() > 0
+    let folder = parse_options(["./update"])
+    assert !folder.update && folder.path == "./update"
+    assert !parse_options(["--plain", "update"]).update
+}
+
+test "a panel number out of range and a missing folder are errors" {
+    assert parse_options(["--dump", "42"]).bad.contains("1 to 9")
+    assert parse_options(["--dump", "0"]).bad.len() > 0
+    assert parse_options(["--dump", "/tmp"]).bad.len() == 0
+    provide { std.sys.Host } {
+        assert folder_problem("/nonexistent-vitals-folder").contains("no such folder")
+        assert folder_problem("/etc/passwd").contains("not a folder")
+        assert folder_problem("/tmp") == ""
+    }
+}

@@ -222,6 +222,7 @@ priv fn pick(mut a: App, code: u32) {
         a.theme = (a.theme + 1) % THEME_COUNT
     } else if code == terminal.KEY_ENTER {
         a.picking = false
+        a.kept.theme = a.theme
     } else if code == terminal.KEY_ESCAPE || code == 'q' {
         a.theme = a.before
         a.picking = false
@@ -291,14 +292,17 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
         a.paused = !a.paused
     } else if code == '+' || code == '=' {
         a.interval_ms = next_speed(a.interval_ms, true)
+        a.kept.refresh = a.interval_ms
         let every = seconds(a.interval_ms)
         a.status = "refreshing every ${every}"
     } else if code == '-' {
         a.interval_ms = next_speed(a.interval_ms, false)
+        a.kept.refresh = a.interval_ms
         let every = seconds(a.interval_ms)
         a.status = "refreshing every ${every}"
     } else if code == 't' {
         a.theme = (a.theme + 1) % THEME_COUNT
+        a.kept.theme = a.theme
         let name = theme_name(a.theme)
         a.status = "theme: ${name}"
     } else if code == 'T' {
@@ -306,9 +310,11 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
         a.before = a.theme
     } else if code == 'b' {
         a.glass = !a.glass
+        a.kept.glass = a.glass
         a.status = if a.glass { "transparency on: your terminal's own background shows through" } else { "transparency off: solid theme background" }
     } else if code == 'i' {
         a.plain = !a.plain
+        a.kept.plain = a.plain
     } else if code == terminal.KEY_UP || code == 'k' {
         move_selection(mut a, false, 1)
     } else if code == terminal.KEY_DOWN || code == 'j' {
@@ -373,7 +379,10 @@ pub fn on_mouse(mut a: App, kind: u8, col: u64, row: u64) -> Command {
     if a.picking {
         if kind == terminal.MOUSE_SCROLL_UP { pick(mut a, terminal.KEY_UP) }
         if kind == terminal.MOUSE_SCROLL_DOWN { pick(mut a, terminal.KEY_DOWN) }
-        if kind == terminal.MOUSE_PRESS { a.picking = false }
+        if kind == terminal.MOUSE_PRESS {
+            a.picking = false
+            a.kept.theme = a.theme
+        }
         return .None
     }
     if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {

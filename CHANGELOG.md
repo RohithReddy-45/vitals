@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `vitals update` installs the latest release over the copy you are running (Linux and macOS).
+
+Fixes from a first run on a Mac:
+
+- Sensors: the kernel was labelled "Linux" on macOS, and the core count showed 0.
+- macOS: thread counts were always 0.
+- Dashboard: every process was counted as "running".
+- Starting with `--plain`, `--see-through` or `--theme` could save that choice for later launches. If
+  icons are still off, press `i` once.
+- `--dump 42` showed the Dashboard, and a folder that does not exist looked empty. Both are errors now.
+
 ## 0.2.0 (2026-12-26)
 
 - A `node_modules` panel, and `--node-modules` to open it: sizes, how long each project has

@@ -1,6 +1,7 @@
 /// Settings remembered between runs, in a small `key=value` file.
 namespace vitals
 
+@derive(Copy)
 pub struct Prefs {
     theme: u64 = 0
     plain: bool = false
@@ -35,11 +36,12 @@ pub fn render_prefs(p: Prefs) -> str {
     "theme=${name}\nicons=${icons}\nsee-through=${glass}\nrefresh=${p.refresh}\n"
 }
 
-pub fn App.prefs(a: App) -> Prefs { Prefs { theme: a.theme, plain: a.plain, glass: a.glass, refresh: a.interval_ms } }
+pub fn App.prefs(a: App) -> Prefs { a.kept }
 
 pub fn App.apply_prefs(mut a: App, p: Prefs) {
     a.theme = p.theme
     a.plain = p.plain
     a.glass = p.glass
     a.interval_ms = p.refresh
+    a.kept = p
 }

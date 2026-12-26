@@ -63,6 +63,22 @@ pub fn parse_ps(text: str) -> Vec<Proc> {
     out
 }
 
+/// `ps -axM`: one row for every thread. A process's first row starts with its user; the rest are
+/// indented and start with the PID.
+pub fn parse_ps_threads(text: str) -> Map<u64, u64> {
+    let out: Map<u64, u64> = Map.new()
+    for line in text.split("\n") {
+        let w = words(line)
+        if w.len() < 2 { continue }
+        let pid = num(if line.starts_with(" ") { w[0] } else { w[1] })
+        // The heading has no number here.
+        if pid == 0 { continue }
+        let seen = out.lookup(pid) ?? 0
+        out.insert(pid, seen + 1)
+    }
+    out
+}
+
 /// Summed `%cpu` over all processes (`ps -A -o %cpu=`), as permille of the whole machine.
 pub fn parse_cpu_share(text: str, cores: u64) -> u64 {
     let tenths = 0u64
@@ -186,15 +202,26 @@ pub fn parse_lsof(text: str) -> Vec<Port> {
     out
 }
 
-pub fn read_macos(mut s: Sample) needs { std.sys.Process } {
+pub fn read_macos(prev: Sample, mut s: Sample) needs { std.sys.Process } {
     if s.host.len() == 0 {
         s.host = output_of("sysctl", ["-n", "kern.hostname"]).trim().clone()
         s.kernel = output_of("sysctl", ["-n", "kern.osrelease"]).trim().clone()
         s.cpu_model = output_of("sysctl", ["-n", "machdep.cpu.brand_string"]).trim().clone()
     }
     let cores = num(output_of("sysctl", ["-n", "hw.logicalcpu"]))
+    s.cores = cores
     s.usage = [parse_cpu_share(output_of("ps", ["-A", "-o", "%cpu="]), cores)]
     s.procs = parse_ps(output_of("ps", ["-axo", "pid=,ppid=,user=,state=,rss=,time=,command="]))
+    // Listing every thread is a second, longer `ps`, so it runs no oftener than the sensors do.
+    let threads: Map<u64, u64> = Map.new()
+    if prev.sensed_ns > 0 && s.at_ns < prev.sensed_ns + SENSOR_EVERY_NS {
+        for p in prev.procs { threads.insert(p.pid, p.threads) }
+        s.sensed_ns = prev.sensed_ns
+    } else {
+        threads = parse_ps_threads(output_of("ps", ["-axM"]))
+        s.sensed_ns = s.at_ns
+    }
+    for i in 0..s.procs.len() { s.procs[i].threads = threads.lookup(s.procs[i].pid) ?? 0 }
 
     let total = num(output_of("sysctl", ["-n", "hw.memsize"]))
     s.mem = parse_vm_stat(output_of("vm_stat", []), total)

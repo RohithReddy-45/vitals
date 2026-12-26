@@ -172,11 +172,11 @@ pub fn paint_sensors(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
     let info_h = 9u64
     let info = card(mut g, t, box_at(0, body.y, left, info_h), 0xF05F6, "system", "", t.accent)
     let up = duration(a.data.uptime)
-    let cores = if a.data.usage.len() > 1 { a.data.usage.len() - 1 } else { 0 }
+    let cores = core_count(a.data)
     let gpu = if a.data.gpu.len() > 0 { a.data.gpu.clone() } else { "no readable GPU counters" }
     let rows: Vec<(str, str)> = [
         ("host", a.data.host.clone()),
-        ("kernel", "Linux ${a.data.kernel}"),
+        ("kernel", kernel_label(a.data.kernel)),
         ("cpu", a.data.cpu_model.clone()),
         ("cores", "${cores}"),
         ("load", a.data.load.clone()),

@@ -1,0 +1,76 @@
+/// `vitals update`: puts the latest release over the copy that is running.
+namespace vitals
+
+pub const REPO: str = "RohithReddy-45/vitals"
+
+/// Run by `sh`, with this program as the shell's parent. It finds the newest release and, if that
+/// is newer, hands over to `install.sh`, which checks the download before replacing anything.
+priv const UPDATE: str = r#"
+set -eu
+current=$1 repo=$2
+die() { echo "vitals update: $*" >&2; exit 1; }
+fetch() {
+  if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"
+  elif command -v wget >/dev/null 2>&1; then wget -qO "$2" "$1"
+  else die "needs curl or wget"
+  fi
+}
+# Is version $1 later than version $2?
+later() {
+  a=$1 b=$2
+  for part in 1 2 3; do
+    x=${a%%.*} y=${b%%.*}
+    [ "$x" -gt "$y" ] && return 0
+    [ "$x" -lt "$y" ] && return 1
+    a=${a#*.} b=${b#*.}
+  done
+  return 1
+}
+
+# Where the running program is, so that copy is the one replaced.
+self=$(readlink "/proc/$PPID/exe" 2>/dev/null || ps -p "$PPID" -o comm=)
+case $self in */*) ;; *) self=$(command -v "$self") || die "cannot tell where vitals is installed" ;; esac
+dir=$(cd "$(dirname "$self")" && pwd)
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fetch "https://api.github.com/repos/$repo/releases/latest" "$tmp/latest" || die "could not ask GitHub for the latest release"
+latest=
+while IFS= read -r line || [ -n "$line" ]; do
+  case $line in *'"tag_name"'*) latest=${line#*\"tag_name\"*:*\"} latest=${latest%%\"*} ;; esac
+done <"$tmp/latest"
+case $latest in v[0-9]*.[0-9]*.[0-9]*) ;; *) die "GitHub did not name a release" ;; esac
+if ! later "${latest#v}" "$current"; then
+  echo "vitals $current is up to date"
+  exit 0
+fi
+
+[ -w "$dir" ] || die "cannot write to $dir; update it the way you installed it"
+echo "updating vitals $current to ${latest#v} in $dir"
+fetch "https://raw.githubusercontent.com/$repo/main/install.sh" "$tmp/install.sh" || die "could not download the installer"
+VITALS_VERSION=$latest VITALS_BIN_DIR=$dir sh "$tmp/install.sh"
+echo "restart any vitals that is already open"
+"#
+
+/// Returns the exit status for the program.
+pub fn self_update() -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    if on_windows() {
+        std.sys.Stdio.eprintln("vitals update: there is no Windows download yet; build from source")
+        return 1
+    }
+    let cmd = std.sys.command("sh")
+    for arg in ["-c", UPDATE, "vitals-update", VERSION, REPO] { std.sys.arg(mut cmd, arg) }
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    std.sys.timeout(mut cmd, 300_000_000_000)
+    match (try std.sys.Process.run_status(cmd)) {
+        .Ok(out) => match out.status {
+            .Code { code } => code,
+            _ => 1,
+        },
+        .Err(_) => {
+            std.sys.Stdio.eprintln("vitals update: could not run sh")
+            1
+        }
+    }
+}

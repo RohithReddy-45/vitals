@@ -101,7 +101,7 @@ fn stat_card(mut g: terminal.Grid, t: Theme, outer: Rect, rings: u64, s: Stat) {
 }
 
 fn headline(mut g: terminal.Grid, a: App, t: Theme, r: Rect, rings: u64) {
-    let cores = if a.data.usage.len() > 1 { a.data.usage.len() - 1 } else { 0 }
+    let cores = core_count(a.data)
     let cpu = cpu_total(a)
     let mhz = average(a.data.mhz)
     let load = a.data.load.split(" ")
@@ -240,7 +240,7 @@ pub fn mirrored_network(mut g: terminal.Grid, a: App, t: Theme, r: Rect) {
 }
 
 fn top_card(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect) {
-    let note = "${a.data.procs.len()} running"
+    let note = "${a.data.procs.len()} processes"
     let by = sort_name(a.sort)
     let r = card(mut g, t, outer, 0xF0493, "top processes by ${by}", note, t.peach)
     if r.h < 2 || r.w < 24 { return }

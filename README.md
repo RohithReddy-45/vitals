@@ -46,6 +46,17 @@ it also adds a launcher entry and icon, so your desktop can list it. Read
 [install.sh](install.sh) first if you prefer, or download an archive from the
 [releases page](https://github.com/RohithReddy-45/vitals/releases) yourself.
 
+### Update
+
+```sh
+vitals update
+```
+
+It installs the latest release over the copy you ran, after checking the download, and keeps your
+settings. Then restart any vitals that is already open. It needs `curl` or `wget`.
+
+Version 0.2.0 and earlier have no `update` command. Run the install command above once instead.
+
 ### Uninstall
 
 ```sh
@@ -83,6 +94,7 @@ vitals ~/Projects         # open the space explorer on a folder
 vitals --node-modules     # find node_modules under the current folder (or one you name)
 vitals --theme nord       # start with a theme (--themes lists them)
 vitals --plain            # no Nerd Font icons
+vitals update             # install the latest release
 vitals --dump 5 ~         # print one panel as text and exit (panels 1-9, --size 140x40)
 vitals --help
 ```
@@ -169,7 +181,7 @@ Mirage, GitHub Dark and Synthwave '84. Press `T` to preview them.
 |---|---|
 | Linux x86-64 | Supported. Tested on an Arch-based desktop and in Alpine, Debian, Ubuntu, Fedora, Arch, openSUSE, Rocky, Void, NixOS and BusyBox containers |
 | Linux arm64 | Runs under emulation. Not tried on real hardware |
-| macOS 15+ (Apple silicon) | Builds. Not yet run on a Mac |
+| macOS 15+ (Apple silicon) | Preview. Only lightly tested on a Mac |
 | Windows 10/11 x86-64 | No download yet. Builds from source and `--dump` works (checked in CI on Windows Server 2025). The interactive screen is untested on Windows and fails under Wine |
 | Intel Macs | Not supported: Blood's standard library does not build for them |
 

@@ -99,6 +99,8 @@ pub struct App {
     glass: bool = false
     /// No Nerd Font icons.
     plain: bool = false
+    /// The settings to save. Launch options change what is shown, never this.
+    kept: Prefs = Prefs {}
     interval_ms: u64 = 2000
     data: Sample = Sample {}
     hist: History = History {}

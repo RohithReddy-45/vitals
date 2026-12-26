@@ -3,6 +3,13 @@ namespace vitals
 
 pub fn on_windows() -> bool { std.os.target() is .Windows }
 
+/// The kernel's name and release, as the Sensors panel shows it.
+pub fn kernel_label(release: str) -> str {
+    if on_windows() { return release.clone() }
+    if std.os.target() is .MacOs { return "Darwin ${release}" }
+    "Linux ${release}"
+}
+
 /// Forward slashes work everywhere the app hands a path to the system.
 pub fn portable_path(path: str) -> str {
     if on_windows() { path.replace("\\", "/") } else { path.clone() }
