@@ -651,7 +651,7 @@ test "a scan lists the outermost node_modules and flags installed programs" {
         let root = "/tmp/vitals-modules-test-${stamp}"
         std.sys.Fs.make_dir_all(root)?
         defer { let _ = try std.sys.Fs.remove_tree(root) }
-        let block: Vec<u8> = Vec.filled(100_000, 1u8)
+        let block: Vec<u8> = Vec.filled(3_000_000, 1u8)
         std.sys.Fs.make_dir_all("${root}/web/node_modules/a/node_modules")?
         std.sys.Fs.write("${root}/web/node_modules/a/node_modules/deep.js", block)?
         std.sys.Fs.write("${root}/web/package.json", [1])?
@@ -659,8 +659,9 @@ test "a scan lists the outermost node_modules and flags installed programs" {
         std.sys.Fs.write("${root}/.editor/ext/package.json", [1])?
         std.sys.Fs.make_dir_all("${root}/loose/lib/node_modules")?
         // Folders flagged careful are listed only when deleting them would free something.
-        std.sys.Fs.write("${root}/.editor/ext/node_modules/x.js", [1])?
-        std.sys.Fs.write("${root}/loose/lib/node_modules/y.js", [1])?
+        let worth: Vec<u8> = Vec.filled(2_000_000, 1u8)
+        std.sys.Fs.write("${root}/.editor/ext/node_modules/x.js", worth)?
+        std.sys.Fs.write("${root}/loose/lib/node_modules/y.js", worth)?
 
         let t = scan(root.clone(), Progress.new())
         assert t.modules.len() == 3

@@ -9,6 +9,10 @@ pub const AGE_LOOKS: u64 = 2000
 
 pub const UNKNOWN_AGE: u64 = 1_000_000
 
+/// An installed program's folder smaller than this is not worth offering. (Zero would not do: on
+/// ext4 even an empty folder takes 4 KiB.)
+pub const WORTH_DELETING: u64 = 1_048_576
+
 /// Archives stamp files with stand-in dates (npm uses 1985), which say nothing about anyone's work.
 pub const FIRST_REAL_DATE: u64 = 631_152_000
 
@@ -102,8 +106,8 @@ pub fn find_modules(t: Tree, now: u64, mut skipped: u64) -> Vec<Module> needs { 
         let newest = newest_change(t, parent)
         let days = if newest == 0 { UNKNOWN_AGE } else { (now - std.num.min(newest, now)) / 86400 }
         let careful = !manifest || installed_place(project)
-        // Deleting it would free nothing, and it may break what it belongs to.
-        if careful && t.nodes[i].size == 0 { continue }
+        // Deleting it would free next to nothing, and may break what it belongs to.
+        if careful && t.nodes[i].size < WORTH_DELETING { continue }
         out.push(Module { node: i, days, careful })
     }
     out
