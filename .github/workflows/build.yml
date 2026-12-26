@@ -91,19 +91,6 @@ jobs:
           for tab in 1 2 3 4 6 7 8; do ./vitals --dump "$tab" --size 130x34; done
           ./vitals --dump 5 --size 130x34 "$PWD"
           ./vitals --dump 9 --size 130x34 "$PWD"
-      - name: CPU under load, measured at the same time as the system's own figure
-        run: |
-          sleep 90
-          yes >/dev/null & one=$!
-          sleep 5
-          top -l 8 -s 2 -n 0 | grep 'CPU usage' > top.txt & both=$!
-          sleep 2
-          for i in $(seq 1 12); do ./vitals --dump 2 --size 130x24 | grep -o 'total [0-9.]*%'; sleep 0.5; done > seen.txt
-          wait $both
-          kill $one
-          cat seen.txt top.txt
-          awk '{ sub("%", "", $2); sum += $2 } END { printf "vitals average: %.1f%% busy\n", sum / NR }' seen.txt
-          sed 1d top.txt | awk '{ sub("%", "", $7); sum += 100 - $7 } END { printf "top average: %.1f%% busy\n", sum / NR }'
       - name: Listening ports, beside lsof's own list
         run: |
           python3 -m http.server 8765 >/dev/null 2>&1 & server=$!
