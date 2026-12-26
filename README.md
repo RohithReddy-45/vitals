@@ -185,8 +185,7 @@ with your package manager to get it back. Links inside are removed without being
 Folders marked **careful** may belong to an installed program rather than a project of yours, such as
 editor extensions and global packages (anything in a hidden or system folder, or with no
 `package.json` beside it). `a` skips them; deleting one can break that program. With pnpm, files are
-shared with its store, so you may get back less than the size shown. Deleting for good is not
-available on Windows yet.
+shared with its store, so you may get back less than the size shown.
 
 ## Themes
 
@@ -203,7 +202,7 @@ Mirage, GitHub Dark and Synthwave '84. Press `T` to preview them.
 | Linux x86-64 | Supported. Tested on an Arch-based desktop and in Alpine, Debian, Ubuntu, Fedora, Arch, openSUSE, Rocky, Void, NixOS and BusyBox containers |
 | Linux arm64 | Builds and tests pass in CI on GitHub's ARM runners, and the download runs there. Not tried on a desktop |
 | macOS 15+ (Apple silicon) | Preview. Built and tried on a virtual Mac running macOS 26, including deleting `node_modules` |
-| Windows 10/11 x86-64 | Preview. The download is installed, updated and removed in CI on Windows Server 2025, and tried on Windows Server 2022, not yet on Windows 10 or 11. Deleting `node_modules` for good is not available |
+| Windows 10/11 x86-64 | Preview. The download is installed, updated and removed in CI on Windows Server 2025, and tried on Windows Server 2022, not yet on Windows 10 or 11. |
 | Intel Macs | Not supported: Blood's standard library does not build for them |
 
 Reports from macOS and Windows are very welcome.
@@ -214,7 +213,8 @@ What each system provides:
 |---|---|---|---|
 | Per-core CPU | yes | yes | yes |
 | Temperatures and fans | yes | no | no |
-| Disk read and write rates | yes | yes | no |
+| Disk read and write rates | yes | yes | yes |
+| Process owners | yes | yes | your own; all of them as administrator |
 | GPU | Intel clock speed, AMD load | no | no |
 | Sizes in Space | allocated blocks | allocated blocks | file lengths |
 | Trash | `gio`, else the freedesktop trash | the Mac's Trash | Recycle Bin |
