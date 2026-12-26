@@ -5,12 +5,13 @@ Package {
     ffi: Ffi {
         symbols: [
             "NtQuerySystemInformation", "GlobalMemoryStatusEx", "GetTickCount64", "CreateToolhelp32Snapshot",
-            "Process32FirstW", "Process32NextW", "OpenProcess", "GetProcessTimes", "K32GetProcessMemoryInfo",
+            "Process32FirstW", "Process32NextW", "OpenProcess", "CreateFileW", "DeviceIoControl", "OpenProcessToken",
+            "GetTokenInformation", "LookupAccountSidW",
             "CloseHandle", "GetLogicalDrives", "GetDriveTypeW", "GetDiskFreeSpaceExW", "GetIfTable",
             "GetSystemPowerStatus", "mach_host_self", "task_self_trap", "host_processor_info", "vm_read_overwrite",
             "vm_deallocate",
         ]
-        windows: Link { libs: ["ntdll", "iphlpapi"] }
+        windows: Link { libs: ["ntdll", "iphlpapi", "advapi32"] }
     }
     deps: [
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }

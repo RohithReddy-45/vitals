@@ -23,6 +23,16 @@ try {
     & $exe --dump 5 --size 130x34 $repo; Expect ($LASTEXITCODE -eq 0) 'Space prints'
     & $exe --dump 9 --size 130x34 $repo; Expect ($LASTEXITCODE -eq 0) 'node_modules prints'
 
+    # The kernel answers for protected processes too, and disks report their traffic.
+    $procs = & $exe --dump 7 --size 160x50 --plain | Out-String
+    $system = ($procs -split "`n" | Where-Object { $_ -match '\sSystem\s' } | Select-Object -First 1)
+    Write-Host $system
+    Expect ($system -match '[0-9.]+ (KiB|MiB|GiB)') 'the System process has a memory figure'
+    Expect ($procs -match '\srunneradm') 'processes show their owner'
+    $disks = & $exe --dump 4 --size 130x34 --plain | Out-String
+    Write-Host $disks
+    Expect ($disks -match 'disk0' -and $disks -notmatch 'not available') 'disks report rates'
+
     # The real GitHub: this build is at least as new as the latest release.
     $said = & $exe update | Out-String
     Write-Host $said

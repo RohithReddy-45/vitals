@@ -3,7 +3,7 @@ namespace vitals
 
 pub extern service WinSys {
     @target(os: "windows")
-    fn processor_times(class: u32, @ptr mut out: [u8], len: u32, mut used: u32) -> i32 = "NtQuerySystemInformation";
+    fn system_info(class: u32, @ptr mut out: [u8], len: u32, mut used: u32) -> i32 = "NtQuerySystemInformation";
     @target(os: "windows")
     fn memory_status(@ptr mut out: [u8]) -> i32 = "GlobalMemoryStatusEx";
     @target(os: "windows")
@@ -17,10 +17,6 @@ pub extern service WinSys {
     @target(os: "windows")
     fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
     @target(os: "windows")
-    fn process_times(handle: u64, @ptr mut created: [u8], @ptr mut exited: [u8], @ptr mut kernel: [u8], @ptr mut user: [u8]) -> i32 = "GetProcessTimes";
-    @target(os: "windows")
-    fn process_memory(handle: u64, @ptr mut counters: [u8], len: u32) -> i32 = "K32GetProcessMemoryInfo";
-    @target(os: "windows")
     fn close_handle(handle: u64) -> i32 = "CloseHandle";
     @target(os: "windows")
     fn logical_drives() -> u32 = "GetLogicalDrives";
@@ -32,6 +28,16 @@ pub extern service WinSys {
     fn interface_table(@ptr mut out: [u8], mut size: u32, order: i32) -> u32 = "GetIfTable";
     @target(os: "windows")
     fn power_status(@ptr mut out: [u8]) -> i32 = "GetSystemPowerStatus";
+    @target(os: "windows")
+    fn open_file(@ptr path: [u16], access: u32, share: u32, security: u64, disposition: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    @target(os: "windows")
+    fn device_control(handle: u64, code: u32, input: u64, input_len: u32, @ptr mut out: [u8], len: u32, mut got: u32, overlapped: u64) -> i32 = "DeviceIoControl";
+    @target(os: "windows")
+    fn open_token(process: u64, access: u32, mut token: u64) -> i32 = "OpenProcessToken";
+    @target(os: "windows")
+    fn token_info(token: u64, class: u32, @ptr mut out: [u8], len: u32, mut needed: u32) -> i32 = "GetTokenInformation";
+    @target(os: "windows")
+    fn account_name(system: u64, @ptr sid: [u8], @ptr mut name: [u16], mut name_len: u32, @ptr mut domain: [u16], mut domain_len: u32, mut kind: u32) -> i32 = "LookupAccountSidW";
 }
 
 pub fn le16(b: [u8], at: u64) -> u32 {
@@ -102,11 +108,11 @@ pub fn windows_volumes() -> Vec<Volume> needs { WinSys } {
     out
 }
 
-pub fn read_windows(mut s: Sample) needs { WinSys, std.sys.Env } {
+pub fn read_windows(prev: Sample, mut s: Sample) needs { WinSys, std.sys.Env } {
     if std.os.target() is .Windows {
         let times: [u8; 3072] = [0; 3072]
         let used = 0u32
-        if WinSys.processor_times(8, mut times, 3072, mut used) == 0 {
+        if WinSys.system_info(8, mut times, 3072, mut used) == 0 {
             s.cpus = parse_processor_times(times, used.to_u64() / 48)
         }
 
@@ -124,8 +130,9 @@ pub fn read_windows(mut s: Sample) needs { WinSys, std.sys.Env } {
         }
         s.uptime = WinSys.tick_count() / 1000
 
-        read_windows_procs(mut s)
+        read_windows_procs(prev, mut s)
         read_windows_nets(mut s)
+        read_windows_disks(mut s)
 
         let power: [u8; 12] = [0; 12]
         if WinSys.power_status(mut power) != 0 && (power[1] & 128) == 0 && power[2] <= 100 {
@@ -138,8 +145,105 @@ pub fn read_windows(mut s: Sample) needs { WinSys, std.sys.Env } {
     }
 }
 
-fn read_windows_procs(mut s: Sample) needs { WinSys } {
+/// What the kernel says about one process, protected or not.
+pub struct ProcInfo {
+    pid: u64
+    started: u64
+    /// Processor time used, in centiseconds.
+    ticks: u64
+    rss: u64
+    threads: u64
+    /// `R` if any thread is running or ready, `T` if all are suspended, else `S`.
+    state: str
+}
+
+/// `SystemProcessInformation`: one record per process, each pointing on to the next, with its
+/// threads (80 bytes each) from byte 256.
+pub fn parse_process_info(b: [u8]) -> Vec<ProcInfo> {
+    let out: Vec<ProcInfo> = []
+    let at = 0u64
+    loop {
+        if at + 256 > b.len() { break }
+        let threads = le32(b, at + 4)
+        let running = false
+        let suspended = threads > 0
+        for i in 0..threads {
+            let thread = at + 256 + i * 80
+            if thread + 80 > b.len() { break }
+            let state = le32(b, thread + 68)
+            if state >= 1 && state <= 3 { running = true }
+            if !(state == 5 && le32(b, thread + 72) == 5) { suspended = false }
+        }
+        out.push(ProcInfo {
+            pid: le64(b, at + 80),
+            started: le64(b, at + 32),
+            ticks: (le64(b, at + 40) + le64(b, at + 48)) / 100_000,
+            rss: le64(b, at + 144),
+            threads,
+            state: if running { "R" } else if suspended { "T" } else { "S" },
+        })
+        let next = le32(b, at)
+        if next == 0 { break }
+        at += next
+    }
+    out
+}
+
+/// The account a process runs as, or "" where we are not allowed to ask (other users' processes,
+/// without administrator rights).
+fn owner_name(pid: u64) -> str needs { WinSys } {
+    let found = ""
     if std.os.target() is .Windows {
+        let process = WinSys.open_process(0x1000, 0, pid.to_u32())
+        if process == 0 { return found }
+        let token = 0u64
+        if WinSys.open_token(process, 8, mut token) != 0 {
+            let info: Vec<u8> = Vec.filled(256, 0u8)
+            let needed = 0u32
+            if WinSys.token_info(token, 1, mut info.items.slice_mut(0, 256), 256, mut needed) != 0 {
+                let name: [u16; 128] = [0; 128]
+                let domain: [u16; 128] = [0; 128]
+                let name_len = 128u32
+                let domain_len = 128u32
+                let kind = 0u32
+                // The identifier sits right after the 16 bytes that point at it.
+                if WinSys.account_name(0, info.view_of()[16..256], mut name, mut name_len, mut domain, mut domain_len, mut kind) != 0 {
+                    for i in 0..std.num.min(name_len.to_u64(), 127) {
+                        let unit = name[i].to_u32()
+                        found.push(std.text.from_scalar(if unit >= 0xD800 && unit <= 0xDFFF { '?' } else { unit }))
+                    }
+                }
+            }
+            let _ = WinSys.close_handle(token)
+        }
+        let _ = WinSys.close_handle(process)
+    }
+    found
+}
+
+/// Room for the process records; a busy server needs a few hundred kilobytes.
+const PROCESS_ROOM: u64 = 4_194_304
+
+fn process_info() -> Vec<ProcInfo> needs { WinSys } {
+    let out: Vec<ProcInfo> = []
+    if std.os.target() is .Windows {
+        let table: Vec<u8> = Vec.filled(PROCESS_ROOM, 0u8)
+        let used = 0u32
+        if WinSys.system_info(5, mut table.items.slice_mut(0, PROCESS_ROOM), PROCESS_ROOM.to_u32(), mut used) == 0 {
+            out = parse_process_info(table.view_of()[0..std.num.min(used.to_u64(), PROCESS_ROOM)])
+        }
+    }
+    out
+}
+
+fn read_windows_procs(prev: Sample, mut s: Sample) needs { WinSys } {
+    if std.os.target() is .Windows {
+        let found = process_info()
+        let by_pid: Map<u64, u64> = Map.new()
+        for i in 0..found.len() { by_pid.insert(found[i].pid, i) }
+        let before: Map<u64, u64> = Map.new()
+        for i in 0..prev.procs.len() { before.insert(prev.procs[i].pid, i) }
+
         let snap = WinSys.snapshot(2, 0)
         if snap == std.u64.MAX { return }
         let entry: [u8; 568] = [0; 568]
@@ -154,25 +258,59 @@ fn read_windows_procs(mut s: Sample) needs { WinSys } {
                 threads: le32(entry, 28),
                 state: "-",
             }
-            let handle = WinSys.open_process(0x1000, 0, p.pid.to_u32())
-            if handle != 0 {
-                let created: [u8; 8] = [0; 8]
-                let exited: [u8; 8] = [0; 8]
-                let kernel: [u8; 8] = [0; 8]
-                let user: [u8; 8] = [0; 8]
-                if WinSys.process_times(handle, mut created, mut exited, mut kernel, mut user) != 0 {
-                    // 100 ns units to centiseconds.
-                    p.ticks = (le64(kernel, 0) + le64(user, 0)) / 100_000
-                }
-                let counters: [u8; 72] = [0; 72]
-                counters[0] = 72
-                if WinSys.process_memory(handle, mut counters, 72) != 0 { p.rss = le64(counters, 16) }
-                let _ = WinSys.close_handle(handle)
+            if by_pid.lookup(p.pid) is .Some(i) {
+                p.started = found[i].started
+                p.ticks = found[i].ticks
+                p.rss = found[i].rss
+                p.threads = found[i].threads
+                p.state = found[i].state.clone()
             }
+            // Asked once per process: the answer does not change.
+            let known = false
+            if before.lookup(p.pid) is .Some(i) {
+                if prev.procs[i].started == p.started {
+                    p.user = prev.procs[i].user.clone()
+                    known = true
+                }
+            }
+            if !known && p.pid != 0 { p.user = owner_name(p.pid) }
             if p.pid != 0 { s.procs.push(move p) }
             more = WinSys.next_process(snap, mut entry)
         }
         let _ = WinSys.close_handle(snap)
+    }
+}
+
+/// `DISK_PERFORMANCE`: bytes read and written since boot, and how long the disk sat idle against
+/// the time of asking, both in units of 100 ns.
+pub fn parse_disk_performance(b: [u8], number: u64) -> DiskIo {
+    let idle = le64(b, 32)
+    let asked = le64(b, 56)
+    DiskIo { name: "disk${number}", read: le64(b, 0), written: le64(b, 8), busy_ms: (asked - std.num.min(idle, asked)) / 10_000 }
+}
+
+/// `\\.\PhysicalDriveN`
+fn drive_device(number: u64) -> [u16; 24] {
+    let name = "\\\\.\\PhysicalDrive"
+    let out: [u16; 24] = [0; 24]
+    for i in 0..name.len() { out[i] = name.byte(i).to_u16() }
+    out[name.len()] = (48 + number).to_u16()
+    out
+}
+
+fn read_windows_disks(mut s: Sample) needs { WinSys } {
+    if std.os.target() is .Windows {
+        for number in 0..8u64 {
+            // No access rights asked for, so no administrator is needed.
+            let disk = WinSys.open_file(drive_device(number), 0, 3, 0, 3, 0, 0)
+            if disk == std.u64.MAX { continue }
+            let figures: [u8; 88] = [0; 88]
+            let got = 0u32
+            if WinSys.device_control(disk, 0x70020, 0, 0, mut figures, 88, mut got, 0) != 0 {
+                s.disks.push(parse_disk_performance(figures, number))
+            }
+            let _ = WinSys.close_handle(disk)
+        }
     }
 }
 

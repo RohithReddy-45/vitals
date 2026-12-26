@@ -714,7 +714,6 @@ test "node_modules: sorting, marking and deleting only after a y" {
     let _ = on_key(mut a, ' ', 0)
     assert a.marked.len() == 2 && !a.paused
 
-    if on_windows() { return }
     let _ = on_key(mut a, 'x', 0)
     assert a.confirm is .Remove { .. }
     assert frame(mut a, 100, 30).contains("delete for good")
@@ -1121,4 +1120,102 @@ test "the old console is drawn with blocks its font has" {
             assert !(code >= 0x2596 && code <= 0x259F)
         }
     }
+}
+
+/// `mklink`, which makes what `ln` does elsewhere. `/J` is a junction, what pnpm uses.
+priv fn mklink(kind: str, at: str, to: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("cmd")
+    std.sys.arg(mut cmd, "/c")
+    std.sys.arg(mut cmd, "mklink")
+    if kind.len() > 0 { std.sys.arg(mut cmd, kind) }
+    std.sys.arg(mut cmd, at.replace("/", "\\"))
+    std.sys.arg(mut cmd, to.replace("/", "\\"))
+    let _ = std.sys.Process.run(cmd)?
+}
+
+test "Windows: deleting node_modules leaves what its junctions and links point at" {
+    if on_windows() {
+        provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+            let tmp = std.r#test.TempDir.with_prefix("vitals")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = portable_path(tmp.path())
+            std.sys.Fs.make_dir_all("${root}/store/dep")?
+            std.sys.Fs.write("${root}/store/dep/index.js", [1, 2, 3])?
+            std.sys.Fs.make_dir_all("${root}/app/node_modules/.bin")?
+            std.sys.Fs.write("${root}/app/node_modules/own.js", [1])?
+            std.sys.Fs.write("${root}/app/package.json", [1])?
+            mklink("/J", "${root}/app/node_modules/dep", "${root}/store/dep")?
+            mklink("/D", "${root}/app/node_modules/linked", "${root}/store/dep")?
+            mklink("", "${root}/app/node_modules/.bin/dep.js", "${root}/store/dep/index.js")?
+            mklink("/J", "${root}/app/node_modules/self", "${root}/app")?
+            // Read-only files and paths past 260 characters are both common in node_modules.
+            std.sys.Fs.write("${root}/app/node_modules/locked.js", [1])?
+            let lock = std.sys.command("attrib")
+            std.sys.arg(mut lock, "+R")
+            std.sys.arg(mut lock, "${root}/app/node_modules/locked.js".replace("/", "\\"))
+            let _ = std.sys.Process.run(lock)?
+            let deep = "${root}/app/node_modules"
+            for i in 0..8u64 { deep = "${deep}/a-package-with-a-rather-long-name-number-${i}" }
+            std.sys.Fs.make_dir_all(deep)?
+            std.sys.Fs.write("${deep}/index.js", [1])?
+
+            // Nothing reached through a link is scanned, so nothing there is listed twice.
+            let t = scan(root.clone(), Progress.new())
+            assert t.modules.len() <= 1
+            assert t.nodes[0].files < 20
+
+            assert remove_modules("${root}/app/node_modules", []) == ""
+            assert !std.sys.Fs.exists("${root}/app/node_modules")?
+            assert std.sys.Fs.exists("${root}/store/dep/index.js")?
+            assert std.sys.Fs.exists("${root}/app/package.json")?
+        }
+    }
+}
+
+test "Windows: a junction named node_modules is not deleted through" {
+    if on_windows() {
+        provide { std.sys.Host, std.os.Libc } {
+            let tmp = std.r#test.TempDir.with_prefix("vitals")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = portable_path(tmp.path())
+            std.sys.Fs.make_dir_all("${root}/keep/inside")?
+            std.sys.Fs.make_dir_all("${root}/a")?
+            mklink("/J", "${root}/a/node_modules", "${root}/keep")?
+            assert remove_modules("${root}/a/node_modules", []).len() > 0
+            assert std.sys.Fs.exists("${root}/keep/inside")?
+        }
+    }
+}
+
+test "the kernel's process records" {
+    let b: Vec<u8> = Vec.filled(256 + 160, 0u8)
+    b[4] = 2          // two threads
+    b[80] = 44        // pid
+    b[32] = 7         // started
+    b[40] = 0x40      // user time, 100 ns units: 0x0F4240 is 1,000,000
+    b[41] = 0x42
+    b[42] = 0x0F
+    b[145] = 16       // 4096 bytes resident
+    b[256 + 68] = 5
+    b[256 + 72] = 6   // waiting
+    b[336 + 68] = 2   // running
+    let found = parse_process_info(b.view_of())
+    assert found.len() == 1 && found[0].pid == 44 && found[0].started == 7
+    assert found[0].ticks == 10 && found[0].rss == 4096 && found[0].threads == 2 && found[0].state == "R"
+    b[336 + 68] = 5
+    b[336 + 72] = 5
+    b[256 + 72] = 5
+    assert parse_process_info(b.view_of())[0].state == "T"
+}
+
+test "a disk's performance record" {
+    let b: [u8; 88] = [0; 88]
+    b[1] = 16         // 4096 read
+    b[9] = 32         // 8192 written
+    b[32] = 0x10      // idle 10,000 short of asked
+    b[56] = 0x20
+    b[57] = 0x27
+    let d = parse_disk_performance(b, 2)
+    assert d.name == "disk2" && d.read == 4096 && d.written == 8192
+    assert d.busy_ms == (0x2720 - 0x10) / 10_000
 }

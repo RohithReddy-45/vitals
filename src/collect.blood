@@ -621,7 +621,7 @@ pub fn take_sample(
     s.volumes = prev.volumes.clone()
     s.ports = prev.ports.clone()
     if std.os.target() is .Windows {
-        read_windows(mut s)
+        read_windows(prev, mut s)
     } else if std.os.target() is .MacOs {
         read_macos(prev, mut s)
     } else {

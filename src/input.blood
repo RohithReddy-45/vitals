@@ -169,10 +169,6 @@ priv fn ask_remove(mut a: App) {
         a.status = "still deleting; esc stops after the current folder"
         return
     }
-    if on_windows() {
-        a.status = "deleting for good is not available on Windows yet; d moves to the recycle bin"
-        return
-    }
     let chosen: Vec<u64> = a.marked.clone()
     if chosen.len() == 0 && a.modules.selected < a.mods.len() { chosen.push(a.mods[a.modules.selected]) }
     let size = 0u64
