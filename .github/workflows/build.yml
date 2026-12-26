@@ -71,6 +71,73 @@ jobs:
           name: vitals-windows
           path: vitals.exe
 
+  # The files a release is made of, cross-compiled from Linux exactly as `package.sh` does it.
+  # The two jobs below run those, not a native build.
+  release-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood and the cross tools
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.23
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          pipx install ziglang==0.17.1
+          mkdir -p "$HOME/shims"
+          printf '#!/bin/sh\nexec "%s" -m ziglang "$@"\n' "$(pipx environment --value PIPX_LOCAL_VENVS)/ziglang/bin/python" > "$HOME/shims/zig"
+          chmod +x "$HOME/shims/zig"
+          echo "$HOME/shims" >> "$GITHUB_PATH"
+          ls -d /usr/lib/llvm-*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
+      - run: sh scripts/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: dist/release
+
+  windows-download:
+    needs: release-files
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-files
+          path: release
+      - name: Install, run, update and uninstall the download
+        shell: powershell
+        run: ./scripts/test-windows.ps1 -Release release
+
+  # ARM Linux: a native build and its tests, then the cross-compiled download.
+  arm:
+    needs: release-files
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.23
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood test
+      - run: blood build vitals.main -o vitals
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-files
+          path: release
+      - name: Install and run the download
+        run: |
+          python3 -m http.server 8000 --directory release >/dev/null 2>&1 & server=$!
+          sleep 2
+          VITALS_BASE_URL=http://localhost:8000 VITALS_BIN_DIR="$PWD/bin" sh install.sh
+          kill $server
+          for tab in 1 2 3 4 6 7 8; do ./bin/vitals --dump "$tab" --size 130x34; done
+          ./bin/vitals --dump 5 --size 130x34 "$PWD"
+          ./bin/vitals --dump 9 --size 130x34 "$PWD"
+
   # Only when started by hand: GitHub's Mac runners can take a long time to pick a job up.
   macos:
     if: github.event_name == 'workflow_dispatch'
