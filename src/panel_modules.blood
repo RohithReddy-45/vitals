@@ -26,8 +26,9 @@ pub fn paint_modules(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect) {
         note.push(" · freed ${h}")
     }
     if a.removing > 0 { note.push(" · deleting ${a.removing}…") }
+    if a.tree.not_listed > 0 { note.push(" · ${a.tree.not_listed} in trash, stores or builds not listed") }
     // A stopped scan has only seen part of each folder.
-    if a.tree.truncated { note.push(" · INCOMPLETE SCAN, sizes are low") }
+    if a.tree.truncated { note.push(" · SCAN STOPPED EARLY, press r") }
     let r = card(mut g, t, outer, 0xF0399, "node_modules", note, t.accent)
     if r.h < 2 { return }
     if a.mods.len() == 0 {

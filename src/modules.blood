@@ -30,6 +30,23 @@ pub fn installed_place(dir: str) -> bool {
     whole.starts_with("/usr/") || whole.starts_with("/opt/") || whole.starts_with("/nix/") || whole.starts_with("/snap/")
 }
 
+/// Whether a `node_modules` found at `below` (its folder, relative to what was scanned) is not one
+/// anybody would choose to delete: it is already in a trash, it is inside a package manager's own
+/// store, or it is build output that only shares the name. A store or trash that is scanned by
+/// itself is listed as usual.
+pub fn not_offered(below: str) -> bool {
+    let before = ""
+    for part in below.split("/") {
+        let name = lower(part)
+        if name == ".trash" || name.starts_with(".trash-") || name == "$$recycle.bin" { return true }
+        if name == "trash" && before == "share" { return true }
+        if name == ".pnpm" || name == ".pnpm-store" || (name == "store" && before == "pnpm") { return true }
+        if name == "cmakefiles" { return true }
+        before = name
+    }
+    false
+}
+
 /// Seconds since 1970 of the newest change among the project's own files; 0 if there are none.
 priv fn newest_change(t: Tree, project: u64) -> u64 needs { std.sys.Fs } {
     let newest = 0u64
@@ -64,7 +81,7 @@ priv fn newest_change(t: Tree, project: u64) -> u64 needs { std.sys.Fs } {
 }
 
 /// The outermost `node_modules` folders of a scanned tree. `now` is in seconds since 1970.
-pub fn find_modules(t: Tree, now: u64) -> Vec<Module> needs { std.sys.Fs } {
+pub fn find_modules(t: Tree, now: u64, mut skipped: u64) -> Vec<Module> needs { std.sys.Fs } {
     let out: Vec<Module> = []
     let inside: Vec<bool> = Vec.filled(t.nodes.len(), false)
     for i in 1..t.nodes.len() {
@@ -73,13 +90,21 @@ pub fn find_modules(t: Tree, now: u64) -> Vec<Module> needs { std.sys.Fs } {
         inside[i] = inside[parent] || named
         if !named || inside[parent] || t.nodes[i].skipped { continue }
         let project = path_of(t, parent)
+        let below = if project.len() > t.root.len() { project[t.root.len()..project.len()].clone() } else { "" }
+        if not_offered(below) {
+            skipped += 1
+            continue
+        }
         let manifest = match (try std.sys.Fs.exists("${project}/package.json")) {
             .Ok(found) => found,
             .Err(_) => false,
         }
         let newest = newest_change(t, parent)
         let days = if newest == 0 { UNKNOWN_AGE } else { (now - std.num.min(newest, now)) / 86400 }
-        out.push(Module { node: i, days, careful: !manifest || installed_place(project) })
+        let careful = !manifest || installed_place(project)
+        // Deleting it would free nothing, and it may break what it belongs to.
+        if careful && t.nodes[i].size == 0 { continue }
+        out.push(Module { node: i, days, careful })
     }
     out
 }

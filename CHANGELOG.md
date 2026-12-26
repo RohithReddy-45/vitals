@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 (2026-12-26)
+
+- The `node_modules` list no longer fills up with folders nobody would delete: those in a trash,
+  inside pnpm's store, or in Android build output, and empty ones belonging to installed tools. The
+  panel says how many it left out.
+
 ## 0.2.1 (2026-12-26)
 
 ### Added

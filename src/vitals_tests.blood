@@ -658,6 +658,9 @@ test "a scan lists the outermost node_modules and flags installed programs" {
         std.sys.Fs.make_dir_all("${root}/.editor/ext/node_modules")?
         std.sys.Fs.write("${root}/.editor/ext/package.json", [1])?
         std.sys.Fs.make_dir_all("${root}/loose/lib/node_modules")?
+        // Folders flagged careful are listed only when deleting them would free something.
+        std.sys.Fs.write("${root}/.editor/ext/node_modules/x.js", [1])?
+        std.sys.Fs.write("${root}/loose/lib/node_modules/y.js", [1])?
 
         let t = scan(root.clone(), Progress.new())
         assert t.modules.len() == 3
@@ -841,7 +844,7 @@ test "mark all keeps what was ticked by hand" {
 test "a delete confirmation shows the end of a long path, and a partial scan says so" {
     let a = modules_app()
     a.tree.truncated = true
-    assert frame(mut a, 140, 30).contains("INCOMPLETE SCAN")
+    assert frame(mut a, 140, 30).contains("SCAN STOPPED EARLY")
     let deep = "/home/me/a/very/long/way/down/to/somewhere/nobody/would/guess/from/the/start/my-project/node_modules"
     a.doomed = [(deep.clone(), 4u64)]
     a.confirm = .Remove { size: 100, careful: 0 }
@@ -1063,4 +1066,33 @@ test "only Windows hides figures behind a zero" {
     assert unreadable(p) == on_windows()
     p.rss = 4096
     assert !unreadable(p)
+}
+
+test "trash, package stores and build output are not offered for deleting" {
+    assert not_offered("/.local/share/Trash/files/node_modules.2/.pnpm/pump@3.0.4")
+    assert not_offered("/.Trash/old") && not_offered("/mnt/.Trash-1000/files/x") && not_offered("/$$Recycle.Bin/S-1/x")
+    assert not_offered("/.local/share/pnpm/store/v11/links/@/pump/3.0.4/abc")
+    assert not_offered("/app/android/app/.cxx/Debug/x/CMakeFiles/lib.dir/home/me/app")
+    assert !not_offered("/code/shop") && !not_offered("/.local/share/pnpm/global/v11/abc")
+    assert !not_offered("/.cache/pnpm/dlx/abc") && !not_offered("/code/store/front")
+    // Scanning a trash or a store itself lists what is in it.
+    assert !not_offered("/files/project")
+}
+
+test "a scan counts what it leaves off the node_modules list" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let stamp = std.perf.now_ns()
+        let root = "/tmp/vitals-skip-test-${stamp}"
+        let block: Vec<u8> = Vec.filled(10_000, 1u8)
+        for dir in ["app/node_modules", ".Trash/old/node_modules", "x/.pnpm/pkg/node_modules", "empty-tool/node_modules"] {
+            std.sys.Fs.make_dir_all("${root}/${dir}")?
+        }
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        std.sys.Fs.write("${root}/app/node_modules/a.js", block)?
+        std.sys.Fs.write("${root}/app/package.json", [1])?
+        std.sys.Fs.write("${root}/.Trash/old/node_modules/a.js", block)?
+        let t = scan(root.clone(), Progress.new())
+        assert t.modules.len() == 1 && t.not_listed == 2
+        assert path_of(t, t.modules[0].node).ends_with("/app/node_modules")
+    }
 }

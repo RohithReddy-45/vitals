@@ -146,7 +146,8 @@ folder, and the space frees when you empty the trash.
 
 **node_modules**
 
-Panel `9` lists the outermost `node_modules` folders in the scan. "Changed" is how long ago a file in
+Panel `9` lists the outermost `node_modules` folders in the scan, leaving out what is already in a
+trash, pnpm's own store and Android build output. "Changed" is how long ago a file in
 the project around it was last edited.
 
 ![The node_modules panel with two stale projects marked](docs/media/node_modules.png)

@@ -29,6 +29,8 @@ pub struct Tree {
     largest: Vec<u64> = []
     cleanup: Vec<u64> = []
     modules: Vec<Module> = []
+    /// `node_modules` folders left off that list: in a trash or a store, or not really one.
+    not_listed: u64 = 0
     kinds: Vec<Kind> = []
     errors: u64 = 0
     mounts: u64 = 0
@@ -456,7 +458,9 @@ pub fn scan_folding(
     for pair in order { t.cleanup.push(pair.1) }
 
     let now = std.sys.Clock.wall().ns
-    t.modules = find_modules(t, if now > 0 { now.to_u64() / 1_000_000_000 } else { 0 })
+    let not_listed = 0u64
+    t.modules = find_modules(t, if now > 0 { now.to_u64() / 1_000_000_000 } else { 0 }, mut not_listed)
+    t.not_listed = not_listed
 
     t.millis = (std.perf.now_ns() - started) / 1_000_000
     t
