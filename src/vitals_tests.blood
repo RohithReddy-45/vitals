@@ -1057,3 +1057,10 @@ test "without icons nothing needs a Nerd Font, and tabs keep names" {
     let top = frame(mut a, 90, 30).split("\n")[0].clone()
     assert top.contains("Mem") && top.contains("node") && top.contains("Dashboard")
 }
+
+test "only Windows hides figures behind a zero" {
+    let p = Proc { pid: 4, name: "System" }
+    assert unreadable(p) == on_windows()
+    p.rss = 4096
+    assert !unreadable(p)
+}

@@ -10,6 +10,7 @@
   without them has chip-shaped labels, short tab names and coloured markers.
 - Windows: missing process owners and figures show as "-" instead of blank or 0, and long names have
   more room.
+- Windows: switching icons off in the old console no longer leaves their boxes behind.
 
 Fixes from test runs on a Mac and on Windows:
 

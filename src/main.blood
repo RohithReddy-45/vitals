@@ -176,6 +176,7 @@ fn run_loop(
     let changed = true
     let quit = false
     let saved = render_prefs(a.prefs())
+    let drawn_plain = a.plain
     while !quit && h.is_tty() {
         let now = h.now()
         if !a.paused && now >= next_sample {
@@ -213,6 +214,12 @@ fn run_loop(
         }
 
         if changed {
+            // A font without the icons can leave their boxes behind, past the cells the screen
+            // believes it changed, so switching icons rewrites all of it.
+            if a.plain != drawn_plain {
+                drawn_plain = a.plain
+                terminal.redraw(mut u.grid, mut u.enc)
+            }
             terminal.clear(mut u.grid)
             let size = h.size()
             a.aspect = cell_aspect(size.ws_col.to_u64(), size.ws_row.to_u64(), size.ws_xpixel.to_u64(), size.ws_ypixel.to_u64())

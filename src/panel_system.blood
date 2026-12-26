@@ -160,7 +160,7 @@ pub fn paint_processes(mut g: terminal.Grid, mut a: App, t: Theme, body: Rect) {
         put_right(mut g, r.x, r.x + 7, y, "${a.data.procs[i].pid}", ink(t.dim, bg))
         let user = if a.data.procs[i].user.len() > 0 { a.data.procs[i].user.clone() } else { "-" }
         let _ = put(mut g, r.x + 9, y, 10, user, ink(t.accent2, bg))
-        let hidden = on_windows() && a.data.procs[i].rss == 0
+        let hidden = unreadable(a.data.procs[i])
         let running = a.data.procs[i].state == "R"
         let _ = put(mut g, r.x + 20, y, 1, a.data.procs[i].state, ink(if running { t.good } else { t.dim }, bg))
         put_right(mut g, r.x + 22, r.x + 26, y, "${a.data.procs[i].threads}", ink(t.dim, bg))

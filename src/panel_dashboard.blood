@@ -272,8 +272,9 @@ fn top_card(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect) {
         if meter_w > 0 {
             meter(mut g, t, r.x + r.w - meter_w - 18, y, meter_w, ratio(cpu, busiest), t.good, color, bg)
         }
-        put_right(mut g, r.x, r.x + r.w - 10, y, "${cpu / 10}.${cpu % 10}%", strong(color, bg))
-        let mem = human(a.data.procs[i].rss)
+        let hidden = unreadable(a.data.procs[i])
+        put_right(mut g, r.x, r.x + r.w - 10, y, if hidden { "-" } else { "${cpu / 10}.${cpu % 10}%" }, strong(color, bg))
+        let mem = if hidden { "-" } else { human(a.data.procs[i].rss) }
         put_right(mut g, r.x, r.x + r.w, y, mem, ink(t.text, bg))
     }
 }

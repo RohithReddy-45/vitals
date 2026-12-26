@@ -3,6 +3,9 @@ namespace vitals
 
 pub fn on_windows() -> bool { std.os.target() is .Windows }
 
+/// Windows refuses to say anything about protected processes; they read as zero.
+pub fn unreadable(p: Proc) -> bool { on_windows() && p.rss == 0 }
+
 /// The kernel's name and release, as the Sensors panel shows it.
 pub fn kernel_label(release: str) -> str {
     if on_windows() { return release.clone() }
