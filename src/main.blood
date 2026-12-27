@@ -170,7 +170,7 @@ fn scanner(
 fn run_loop(
     mut a: App, mut h: terminal.Host, mut u: terminal.Screen,
     requests: std.sync.Channel<Job>, results: std.sync.Channel<Outcome>, spent: std.sync.Channel<Tree>, prog: Progress,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Env, WinSys, MachSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, WinSys, MachSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let users = read_users()
     let buf: [u8; 1024] = [0; 1024]
     let next_sample = 0u64
@@ -185,6 +185,7 @@ fn run_loop(
         if !a.paused && now >= next_sample {
             let s = take_sample(a.data, users)
             a.absorb(move s)
+            if a.inspect != 0 { a.detail = read_detail(a.data, a.inspect) }
             // The second sample comes quickly so rates appear without a full interval.
             next_sample = now + (if a.hist.mem.len() == 0 { 200 } else { a.interval_ms }) * 1_000_000
             changed = true
@@ -196,6 +197,7 @@ fn run_loop(
         }
         if a.tab == TAB_NET && !a.paused && now >= next_ports {
             a.data.ports = read_ports(a.data.procs, a.data.ports)
+            a.follow_port()
             next_ports = now + PORTS_EVERY_NS
             changed = true
         }
@@ -298,6 +300,12 @@ fn run_loop(
                 .Signal { pid, signal } => {
                     a.status = send_signal(pid, signal)
                     next_sample = h.now() + 300_000_000
+                    // Its ports are freed, so the list is read again soon.
+                    next_ports = h.now() + 500_000_000
+                }
+                .Inspect => {
+                    if a.data.ports.len() == 0 { a.data.ports = read_ports(a.data.procs, []) }
+                    a.detail = read_detail(a.data, a.inspect)
                 }
                 .Trash { node, path } => {
                     if trash(path) {

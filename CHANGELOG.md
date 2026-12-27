@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The `node_modules` panel is now **cleanup**: it also lists `target`, `.venv`, build output and
+  caches, only with proof that each can be rebuilt and never anything Git tracks. `f` shows one kind
+  at a time, and `--cleanup` opens it. It replaces the cleanup view inside Space.
+- Network: select a listening port and end the process holding it.
+- Processes: `enter` shows the full command line, working folder, program, ports and more.
+
 ## 0.3.1 (2026-12-26)
 
 - Windows: `node_modules` can be deleted for good, as on Linux and macOS.

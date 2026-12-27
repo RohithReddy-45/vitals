@@ -1297,3 +1297,127 @@ test "f narrows the cleanup list and forgets what was ticked" {
     let _ = on_key(mut a, 'f', 0)
     assert a.only == "" && a.junk.len() == 3
 }
+
+priv fn ported_app() -> App {
+    let a = busy_app()
+    a.data.ports = [
+        Port { proto: "tcp", port: 22, address: "all interfaces", inode: 1 },
+        Port { proto: "tcp", port: 3000, address: "localhost", inode: 2, owner: "node (4000001)", pid: 4_000_001 },
+    ]
+    a.tab = TAB_NET
+    a
+}
+
+test "a port's process can be ended from the list, after a y" {
+    let a = ported_app()
+    let _ = frame(mut a, 120, 40)
+    // No owner to be seen: said, and nothing is asked.
+    let _ = on_key(mut a, 'x', 0)
+    assert a.confirm is .None && a.status.len() > 0
+    let _ = on_key(mut a, terminal.KEY_DOWN, 0)
+    let _ = on_key(mut a, 'x', 0)
+    assert a.confirm is .Signal { .. }
+    assert frame(mut a, 120, 40).contains("holding port 3000")
+    let cmd = on_key(mut a, 'y', 0)
+    let pid = match cmd {
+        .Signal { pid, signal: _ } => pid,
+        _ => 0,
+    }
+    assert pid == 4_000_001
+    // The highlight follows its port when the list is read again.
+    a.data.ports = [Port { proto: "tcp", port: 3000, address: "localhost", inode: 2, pid: 9 }, Port { proto: "tcp", port: 80, address: "localhost", inode: 3 }]
+    a.follow_port()
+    assert a.ports_at.selected == 0
+}
+
+test "enter opens a process's details, which take the keys until closed" {
+    let a = busy_app()
+    let _ = on_key(mut a, '7', 0)
+    let cmd = on_key(mut a, terminal.KEY_ENTER, 0)
+    assert cmd is .Inspect && a.inspect != 0
+    a.detail = Detail { pid: a.inspect, name: "thing", user: "me", state: "S", cmd: "/usr/bin/thing --with a-long-argument", cwd: "/home/me/code", ports: ["tcp 3000 (localhost)"] }
+    let shown = frame(mut a, 100, 30)
+    assert shown.contains("a-long-argument") && shown.contains("/home/me/code") && shown.contains("tcp 3000")
+    for cols in [60u64, 80, 130] {
+        for rows in [16u64, 20, 40] { assert frame(mut a, cols, rows).contains("thing") }
+    }
+    let _ = on_key(mut a, '5', 0)
+    assert a.tab == TAB_PROC && a.inspect != 0
+    let _ = on_key(mut a, 'K', 0)
+    assert a.confirm is .Signal { .. }
+    let _ = on_key(mut a, 'n', 0)
+    let _ = on_key(mut a, terminal.KEY_ESCAPE, 0)
+    assert a.inspect == 0
+}
+
+test "long commands wrap and say when there is more" {
+    let lines = wrapped("abcdefghij", 4, 3)
+    assert lines.len() == 3 && lines[0] == "abcd" && lines[2] == "ij"
+    let cut = wrapped("abcdefghij", 4, 2)
+    assert cut.len() == 2 && cut[1] == "efg…"
+}
+
+test "process io, Windows command lines and file times" {
+    let io = parse_proc_io("rchar: 5\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 1\n")
+    assert io.0 == 4096 && io.1 == 8192
+    let b: [u8; 24] = [0; 24]
+    b[0] = 6          // three UTF-16 units
+    b[16] = 97
+    b[18] = 98
+    b[20] = 99
+    assert parse_windows_command(b) == "abc"
+    assert unix_from_filetime(116_444_736_000_000_000) == 0
+    assert unix_from_filetime(116_444_736_010_000_000) == 1
+}
+
+test "this process's own details are read" {
+    if std.os.target() is .Linux {
+        provide { std.sys.Host, std.os.Libc, WinSys } {
+            let users: Map<u64, str> = Map.new()
+            let data = Sample {}
+            data.procs = read_procs(users, [], 4096)
+            data.uptime = 100_000_000
+            let me = num(std.sys.Fs.read_link("/proc/self")?)
+            let d = read_detail(data, me)
+            assert !d.gone && d.cwd.len() > 0 && d.exe.len() > 0 && d.cmd.len() > 0 && d.open_files > 0
+            assert read_detail(data, 999_999_999).gone
+        }
+    }
+}
+
+test "Windows: a process's command line and program are read" {
+    if on_windows() {
+        provide { std.sys.Host, std.os.Libc, WinSys } {
+            let data = Sample {}
+            read_windows(Sample {}, mut data)
+            // At least this test's own process answers.
+            let answered = false
+            for p in data.procs {
+                let d = read_detail(data, p.pid)
+                if d.cmd.len() > 0 && d.exe.ends_with(".exe") && d.age < 86_400 * 3650 {
+                    answered = true
+                    break
+                }
+            }
+            assert answered
+        }
+    }
+}
+
+test "macOS: a process's working folder and age are read" {
+    if std.os.target() is .MacOs {
+        provide { std.sys.Host, std.os.Libc, WinSys } {
+            let data = Sample {}
+            data.procs = parse_ps(output_of("ps", ["-axo", "pid=,ppid=,user=,state=,rss=,time=,command="]))
+            let answered = false
+            for p in data.procs {
+                let d = read_detail(data, p.pid)
+                if d.cwd.len() > 0 && d.age > 0 {
+                    answered = true
+                    break
+                }
+            }
+            assert answered
+        }
+    }
+}

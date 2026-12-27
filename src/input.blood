@@ -24,6 +24,10 @@ priv fn move_selection(mut a: App, down: bool, by: u64) {
     } else if a.tab == TAB_SPACE {
         let last = if a.rows.len() > 0 { a.rows.len() - 1 } else { 0 }
         a.space.selected = if down { std.num.min(a.space.selected + by, last) } else { a.space.selected - std.num.min(by, a.space.selected) }
+    } else if a.tab == TAB_NET {
+        let last = if a.data.ports.len() > 0 { a.data.ports.len() - 1 } else { 0 }
+        a.ports_at.selected = if down { std.num.min(a.ports_at.selected + by, last) } else { a.ports_at.selected - std.num.min(by, a.ports_at.selected) }
+        a.picked_port = if a.ports_at.selected < a.data.ports.len() { port_key(a.data.ports[a.ports_at.selected]) } else { "" }
     } else if a.tab == TAB_CLEAN {
         let last = if a.junk.len() > 0 { a.junk.len() - 1 } else { 0 }
         a.junk_at.selected = if down { std.num.min(a.junk_at.selected + by, last) } else { a.junk_at.selected - std.num.min(by, a.junk_at.selected) }
@@ -83,7 +87,7 @@ priv fn go_up(mut a: App) {
 }
 
 priv fn page_of(a: App) -> u64 {
-    if a.tab == TAB_PROC { a.procs.page } else if a.tab == TAB_CLEAN { a.junk_at.page } else { a.space.page }
+    if a.tab == TAB_PROC { a.procs.page } else if a.tab == TAB_NET { a.ports_at.page } else if a.tab == TAB_CLEAN { a.junk_at.page } else { a.space.page }
 }
 
 priv fn show_view(mut a: App, view: u64) {
@@ -93,10 +97,43 @@ priv fn show_view(mut a: App, view: u64) {
     a.refresh_space()
 }
 
+/// The process under the cursor on the Processes or Network tab, and what to call it.
+priv fn chosen_process(mut a: App) -> Option<(u64, str)> {
+    if a.tab == TAB_PROC && a.procs.selected < a.order.len() {
+        let i = a.order[a.procs.selected]
+        return .Some((a.data.procs[i].pid, a.data.procs[i].name.clone()))
+    }
+    if a.tab == TAB_NET && a.ports_at.selected < a.data.ports.len() {
+        let i = a.ports_at.selected
+        if a.data.ports[i].pid == 0 {
+            a.status = "no owner to be seen for this port: another user's, so try as administrator"
+            return .None
+        }
+        let port = a.data.ports[i].port
+        return .Some((a.data.ports[i].pid, "${a.data.ports[i].owner}, holding port ${port}"))
+    }
+    .None
+}
+
 priv fn ask_signal(mut a: App, signal: i32) {
-    if a.tab != TAB_PROC || a.procs.selected >= a.order.len() { return }
-    let i = a.order[a.procs.selected]
-    a.confirm = .Signal { pid: a.data.procs[i].pid, name: a.data.procs[i].name.clone(), signal }
+    if a.inspect != 0 {
+        if a.detail.pid == a.inspect && !a.detail.gone {
+            a.confirm = .Signal { pid: a.inspect, name: a.detail.name.clone(), signal }
+        }
+        return
+    }
+    if chosen_process(mut a) is .Some(found) {
+        a.confirm = .Signal { pid: found.0, name: found.1.clone(), signal }
+    }
+}
+
+priv fn open_details(mut a: App) -> Command {
+    if chosen_process(mut a) is .Some(found) {
+        a.inspect = found.0
+        a.detail = Detail {}
+        return .Inspect
+    }
+    .None
 }
 
 /// The node under the cursor on the Space or Modules tab.
@@ -267,6 +304,19 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
     }
     a.status = ""
 
+    // The open details take the keys: they close, or act on their process.
+    if a.inspect != 0 {
+        if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || code == terminal.KEY_BACKSPACE
+            || code == terminal.KEY_LEFT || code == 'h' || code == 'q' {
+            a.inspect = 0
+        } else if code == 'x' {
+            ask_signal(mut a, 15)
+        } else if code == 'K' {
+            ask_signal(mut a, 9)
+        }
+        return .None
+    }
+
     if code >= '1' && code <= '9' {
         show_tab(mut a, (code - '1').to_u64())
         return entered(a)
@@ -324,6 +374,7 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
     } else if code == terminal.KEY_END || code == 'G' {
         move_selection(mut a, true, std.u32.MAX.to_u64())
     } else if code == terminal.KEY_ENTER || code == terminal.KEY_RIGHT || code == 'l' {
+        if a.tab == TAB_PROC || a.tab == TAB_NET { return open_details(mut a) }
         if in_cleanup(a) { show_project(mut a) } else { open_folder(mut a) }
     } else if code == terminal.KEY_BACKSPACE || code == terminal.KEY_LEFT || code == 'h' {
         go_up(mut a)
@@ -341,6 +392,12 @@ pub fn on_key(mut a: App, code: u32, mods: u8) -> Command {
         } else if code == '/' {
             a.typing = true
         } else if code == 'x' {
+            ask_signal(mut a, 15)
+        } else if code == 'K' {
+            ask_signal(mut a, 9)
+        }
+    } else if a.tab == TAB_NET {
+        if code == 'x' {
             ask_signal(mut a, 15)
         } else if code == 'K' {
             ask_signal(mut a, 9)
@@ -388,6 +445,10 @@ pub fn on_mouse(mut a: App, kind: u8, col: u64, row: u64) -> Command {
         return .None
     }
     if kind != terminal.MOUSE_PRESS { return .None }
+    if a.inspect != 0 {
+        a.inspect = 0
+        return .None
+    }
     if a.help {
         a.help = false
         return .None
@@ -428,6 +489,19 @@ pub fn on_mouse(mut a: App, kind: u8, col: u64, row: u64) -> Command {
             }
         }
     }
+    if a.tab == TAB_NET && a.list_area.holds(col, row) {
+        // Ports run down one column and on into the next.
+        let across = std.num.max(a.port_columns, 1)
+        let column = (col - a.list_area.x) / std.num.max(a.list_area.w / across, 1)
+        let at = a.ports_at.offset + column * a.list_area.h + (row - a.list_area.y)
+        if at < a.data.ports.len() {
+            // A second click on the selected port opens its process.
+            if a.ports_at.selected == at { return open_details(mut a) }
+            a.ports_at.selected = at
+            a.picked_port = port_key(a.data.ports[at])
+        }
+        return .None
+    }
     if (a.tab == TAB_PROC || a.tab == TAB_SPACE || a.tab == TAB_CLEAN) && a.list_area.holds(col, row) {
         let line = row - a.list_area.y
         if in_cleanup(a) {
@@ -446,6 +520,8 @@ pub fn on_mouse(mut a: App, kind: u8, col: u64, row: u64) -> Command {
         } else if a.tab == TAB_PROC {
             let at = a.procs.offset + line
             if at < a.order.len() {
+                // A second click on the selected process opens its details.
+                if a.procs.selected == at && a.picked == a.data.procs[a.order[at]].pid { return open_details(mut a) }
                 a.procs.selected = at
                 a.picked = a.data.procs[a.order[at]].pid
             }

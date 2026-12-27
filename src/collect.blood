@@ -81,6 +81,8 @@ pub struct Port {
     address: str
     inode: u64
     owner: str = ""
+    /// The owner's process id, 0 when it cannot be told.
+    pid: u64 = 0
 }
 
 pub struct Sample {
@@ -492,6 +494,7 @@ pub fn read_host(mut s: Sample) needs { std.sys.Fs } {
 /// (or all of them, as root) expose their descriptors.
 pub fn resolve_owners(mut ports: Vec<Port>, procs: Vec<Proc>) needs { std.sys.Fs } {
     let owners: Map<u64, str> = Map.new()
+    let pids: Map<u64, u64> = Map.new()
     for p in procs {
         let dir = "/proc/${p.pid}/fd"
         for fd in list_names(dir) {
@@ -499,10 +502,12 @@ pub fn resolve_owners(mut ports: Vec<Port>, procs: Vec<Proc>) needs { std.sys.Fs
             if !target.starts_with("socket:[") { continue }
             let inode = num(target[8..target.len() - 1])
             owners.insert(inode, "${p.name} (${p.pid})")
+            pids.insert(inode, p.pid)
         }
     }
     for i in 0..ports.len() {
         ports[i].owner = owners.get_cloned(ports[i].inode) ?? ""
+        ports[i].pid = pids.get_cloned(ports[i].inode) ?? 0
     }
 }
 
@@ -654,6 +659,7 @@ pub fn inherit_owners(mut ports: Vec<Port>, known: Vec<Port>) -> bool {
     for i in 0..ports.len() {
         if seen.lookup(ports[i].inode) is .Some(at) {
             ports[i].owner = known[at].owner.clone()
+            ports[i].pid = known[at].pid
         } else {
             fresh = true
         }

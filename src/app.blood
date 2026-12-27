@@ -76,6 +76,8 @@ pub enum Command {
     Signal { pid: u64, signal: i32 },
     Trash { node: u64, path: str },
     Remove { paths: Vec<str> },
+    /// Read the details of the process in `App.inspect`.
+    Inspect,
 }
 
 pub struct Scroll {
@@ -136,6 +138,15 @@ pub struct App {
     typing: bool = false
     /// The highlighted process, so it stays selected as the list re-sorts.
     picked: u64 = 0
+    /// The process whose details are open, or 0.
+    inspect: u64 = 0
+    detail: Detail = Detail {}
+
+    /// The place in the listening ports, how many columns they were painted in, and the one
+    /// highlighted, so it stays selected as the list is read again.
+    ports_at: Scroll = Scroll {}
+    port_columns: u64 = 1
+    picked_port: str = ""
 
     tree: Tree = Tree {}
     has_tree: bool = false
@@ -271,6 +282,16 @@ priv fn push_capped(mut v: Vec<u64>, x: u64) {
     v.push(x)
     if v.len() > HISTORY {
         let _ = v.remove(0) ?? 0
+    }
+}
+
+/// What tells one listening port from another across readings.
+pub fn port_key(p: Port) -> str { "${p.proto} ${p.port} ${p.address}" }
+
+/// Puts the highlight back on the port it was on.
+pub fn App.follow_port(mut a: App) {
+    for i in 0..a.data.ports.len() {
+        if port_key(a.data.ports[i]) == a.picked_port { a.ports_at.selected = i }
     }
 }
 

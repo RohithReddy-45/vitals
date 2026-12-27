@@ -24,11 +24,12 @@ with made-up files).
 - **Dashboard** with ring gauges for CPU, memory, disk and temperature, history graphs, per-core
   bars, network traffic and the busiest processes.
 - **Space explorer** that shows which folders and files take the room: a sorted tree beside a
-  treemap, the largest files, usage by file type, and folders that can usually be rebuilt
-  (`node_modules`, `target`, caches).
-- **`node_modules` cleanup**: every one under a folder, with its size and how long the project has
-  been untouched. Mark the ones you do not need and delete them.
-- **Processes** you can filter, sort by clicking a column title, terminate or kill.
+  treemap, the largest files and usage by file type.
+- **Cleanup**: every folder that can be rebuilt (`node_modules`, `target`, `.venv`, build output),
+  with its size and how long the project has been untouched. Mark the ones you do not need and delete
+  them.
+- **Processes** you can filter, sort by clicking a column title, terminate or kill, with full details
+  one key away. Free a port by ending whatever holds it.
 - **Per-panel detail** for CPU, memory, disks, network (with listening ports) and sensors.
 - **20 themes** with a live preview, mouse support, and an optional transparent background.
 - **Light:** around 1% of one CPU core and 4 MB of memory at the default refresh.
@@ -109,7 +110,8 @@ are static and do not.
 ```sh
 vitals                    # open the monitor
 vitals ~/Projects         # open the space explorer on a folder
-vitals --node-modules     # find node_modules under the current folder (or one you name)
+vitals --cleanup          # find rebuildable folders under the current folder (or one you name)
+vitals --node-modules     # the same, showing node_modules only
 vitals --theme nord       # start with a theme (--themes lists them)
 vitals --plain            # no Nerd Font icons
 vitals update             # install the latest release
@@ -124,7 +126,7 @@ from 100 columns.
 
 ## Panels and keys
 
-`1` Dashboard · `2` CPU · `3` Memory · `4` Disks · `5` Space · `6` Network · `7` Processes · `8` Sensors · `9` node_modules
+`1` Dashboard · `2` CPU · `3` Memory · `4` Disks · `5` Space · `6` Network · `7` Processes · `8` Sensors · `9` cleanup
 
 | Key | Action |
 |---|---|
@@ -143,7 +145,13 @@ from 100 columns.
 | click a column title | Sort by it; click again to reverse |
 | `s` | Next sort column |
 | `/` | Filter by name, command, user or PID |
+| `enter` | Details: full command line, folder, program, ports and more |
 | `x`, `K` | Terminate (SIGTERM), kill (SIGKILL) |
+
+**Network**
+
+Select a listening port with the arrows or a click. `enter` shows the process holding it, and `x` or
+`K` ends it. Ports held by other users' processes show no owner unless vitals runs as administrator.
 
 On the dashboard, clicking the CPU or Memory card sorts the process list by it.
 
@@ -153,7 +161,7 @@ On the dashboard, clicking the CPU or Memory card sorts the process list by it.
 |---|---|
 | `enter`, `→` | Open folder |
 | `backspace`, `←` | Go up |
-| `v` | Switch between tree, largest files, file types and cleanup |
+| `v` | Switch between tree, largest files and file types |
 | `r`, `~`, `/` | Rescan, scan home, scan the whole disk |
 | `esc` | Stop a scan and show what was found |
 | `d` | Move to trash |
@@ -161,31 +169,45 @@ On the dashboard, clicking the CPU or Memory card sorts the process list by it.
 Signals, trash and deleting always ask for confirmation. Trash only accepts items inside your home
 folder, and the space frees when you empty the trash.
 
-**node_modules**
+**Cleanup**
 
-Panel `9` lists the outermost `node_modules` folders in the scan, leaving out what is already in a
-trash, pnpm's own store and Android build output. "Changed" is how long ago a file in
-the project around it was last edited.
+Panel `9` lists the folders under the scan that can be rebuilt or downloaded again. "Changed" is how
+long ago a file in the project around one was last edited.
 
-![The node_modules panel with two stale projects marked](docs/media/node_modules.png)
+![The cleanup panel with two stale projects marked](docs/media/node_modules.png)
+
+| Folder | Listed when |
+|---|---|
+| `node_modules`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `DerivedData`, `_cacache` | it has that name |
+| `target` | `Cargo.toml` or `pom.xml` is beside it |
+| `.venv`, `venv` | it holds `pyvenv.cfg` |
+| `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.parcel-cache` | `package.json` is beside it |
+| `.gradle`, `.zig-cache`, `zig-out` | the build file is beside it |
+| `build`, `dist` | a project file is beside it **and Git ignores it** |
+
+Nothing that Git tracks is ever listed. What is already in a trash, pnpm's own store and Android
+`CMakeFiles` output are left out, and so are folders under 1 MiB (except your own `node_modules`).
 
 | Key | Action |
 |---|---|
 | `space`, or click the circle | Mark or unmark |
-| `a` | Mark every project's folder, or clear the marks |
+| `a` | Mark everything of yours on screen, or clear the marks |
 | `x` | Delete the marked folders, or the selected one |
 | `s`, or click a column title | Sort by size or by longest untouched |
+| `f` | Show one kind of folder at a time |
 | `enter`, `→` | Show the project in the Space tree; `←` there brings you back |
 | `d` | Move to trash |
 | `esc` | Stop after the folder being deleted |
 
-`x` is the one thing in vitals that **deletes for good**: nothing goes to the trash, and you reinstall
-with your package manager to get it back. Links inside are removed without being followed.
+`x` is the one thing in vitals that **deletes for good**: nothing goes to the trash, and you rebuild
+or reinstall to get it back. The rules above are checked again just before deleting, and links inside
+are removed without being followed.
 
 Folders marked **careful** may belong to an installed program rather than a project of yours, such as
-editor extensions and global packages (anything in a hidden or system folder, or with no
-`package.json` beside it). `a` skips them; deleting one can break that program. With pnpm, files are
-shared with its store, so you may get back less than the size shown.
+editor extensions, global packages and tools' own environments (anything in a hidden or system
+folder, or a `node_modules` with no `package.json` beside it). `a` skips them; deleting one can break
+that program. With pnpm, files are shared with its store, so you may get back less than the size
+shown.
 
 ## Themes
 

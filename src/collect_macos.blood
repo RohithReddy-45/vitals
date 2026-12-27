@@ -273,6 +273,7 @@ pub fn parse_lsof(text: str) -> Vec<Port> {
         out.push(Port {
             proto: "tcp", port: num(local[local.len() - 1]), address: address_of(w[8]), inode: 0,
             owner: "${w[0].replace("\\x20", " ")} (${w[1]})",
+            pid: num(w[1]),
         })
     }
     out

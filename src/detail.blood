@@ -1,0 +1,153 @@
+/// Everything about one process, read only while its details are open.
+namespace vitals
+
+pub struct Detail {
+    pid: u64 = 0
+    name: str = ""
+    parent: str = ""
+    user: str = ""
+    state: str = ""
+    threads: u64 = 0
+    cpu: u64 = 0
+    rss: u64 = 0
+    /// Seconds since it started; 0 when the system will not say.
+    age: u64 = 0
+    cmd: str = ""
+    cwd: str = ""
+    exe: str = ""
+    open_files: u64 = 0
+    /// Bytes it has read from and written to disks, where the system says.
+    read: u64 = 0
+    written: u64 = 0
+    ports: Vec<str> = []
+    /// It has exited since the details were asked for.
+    gone: bool = false
+}
+
+/// The longest command line shown.
+const LONGEST_COMMAND: u64 = 4096
+
+/// `/proc/PID/io`: the bytes that actually went to and from disks.
+pub fn parse_proc_io(text: str) -> (u64, u64) {
+    let read = 0u64
+    let written = 0u64
+    for line in text.split("\n") {
+        let w = words(line)
+        if w.len() < 2 { continue }
+        if w[0] == "read_bytes:" { read = num(w[1]) }
+        if w[0] == "write_bytes:" { written = num(w[1]) }
+    }
+    (read, written)
+}
+
+/// The command line in the buffer `NtQueryInformationProcess` fills: a length in bytes, then
+/// the text 16 bytes in.
+pub fn parse_windows_command(b: [u8]) -> str {
+    if b.len() < 16 { return "" }
+    utf16_at(b, 16, std.num.min(le16(b, 0).to_u64() / 2, (b.len() - 16) / 2))
+}
+
+/// Seconds since 1970 of a Windows file time (100 ns units since 1601); 0 if before 1970.
+pub fn unix_from_filetime(t: u64) -> u64 {
+    let seconds = t / 10_000_000
+    if seconds > 11_644_473_600 { seconds - 11_644_473_600 } else { 0 }
+}
+
+priv fn command_line(pid: u64) -> str needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read("/proc/${pid}/cmdline")? } catch { std.sys.IoError { .. } => return "" }
+    let flat = std.bytes.Bytes.with_capacity(std.num.min(raw.len(), LONGEST_COMMAND))
+    for i in 0..std.num.min(raw.len(), LONGEST_COMMAND) {
+        let b = raw[i]
+        flat.push_byte(if b < 32 { ' ' } else { b })
+    }
+    std.text.from_utf8_lossy(flat.view_of()).trim().clone()
+}
+
+priv fn read_linux_detail(mut d: Detail, started: u64, uptime: u64) needs { std.sys.Fs } {
+    let dir = "/proc/${d.pid}"
+    let full = command_line(d.pid)
+    if full.len() > 0 { d.cmd = full }
+    d.cwd = std.sys.Fs.read_link("${dir}/cwd") ?? ""
+    d.exe = std.sys.Fs.read_link("${dir}/exe") ?? ""
+    match (try std.sys.Fs.list("${dir}/fd")) {
+        .Ok(files) => { d.open_files = files.len() }
+        .Err(_) => {}
+    }
+    let io = parse_proc_io(std.sys.Fs.read_text("${dir}/io") ?? "")
+    d.read = io.0
+    d.written = io.1
+    // Linux counts a process's start in ticks of 10 ms since boot.
+    d.age = uptime - std.num.min(started / 100, uptime)
+}
+
+priv fn read_macos_detail(mut d: Detail) needs { std.sys.Process } {
+    let pid = "${d.pid}"
+    for line in output_of("lsof", ["-a", "-p", pid.clone(), "-d", "cwd", "-Fn"]).split("\n") {
+        if line.starts_with("n") { d.cwd = line[1..line.len()].clone() }
+    }
+    d.age = parse_cpu_time(output_of("ps", ["-o", "etime=", "-p", pid]).trim()) / 100
+}
+
+priv fn read_windows_detail(mut d: Detail, started: u64) needs { WinSys, std.sys.Clock } {
+    if std.os.target() is .Windows {
+        let now = std.sys.Clock.wall().ns
+        let born = unix_from_filetime(started)
+        if born > 0 && now > 0 { d.age = now.to_u64() / 1_000_000_000 - std.num.min(born, now.to_u64() / 1_000_000_000) }
+        let process = WinSys.open_process(0x1000, 0, d.pid.to_u32())
+        if process == 0 { return }
+        let room: Vec<u8> = Vec.filled(16384, 0u8)
+        let used = 0u32
+        if WinSys.process_info(process, 60, mut room.items.slice_mut(0, 16384), 16384, mut used) == 0 {
+            d.cmd = parse_windows_command(room.view_of())
+        }
+        let path: [u16; 1024] = [0; 1024]
+        let size = 1024u32
+        if WinSys.image_name(process, 0, mut path, mut size) != 0 {
+            for i in 0..std.num.min(size.to_u64(), 1023) {
+                let unit = path[i].to_u32()
+                d.exe.push(std.text.from_scalar(if unit >= 0xD800 && unit <= 0xDFFF { '?' } else { unit }))
+            }
+        }
+        let _ = WinSys.close_handle(process)
+    }
+}
+
+/// What can be found out about process `pid`, starting from what the lists already know.
+pub fn read_detail(data: Sample, pid: u64) -> Detail needs { std.sys.Fs, std.sys.Process, std.sys.Clock, WinSys } {
+    let d = Detail { pid }
+    let found = false
+    let started = 0u64
+    let parent = 0u64
+    for p in data.procs {
+        if p.pid != pid { continue }
+        found = true
+        d.name = p.name.clone()
+        d.user = p.user.clone()
+        d.state = p.state.clone()
+        d.threads = p.threads
+        d.cpu = p.cpu
+        d.rss = p.rss
+        d.cmd = p.cmd.clone()
+        started = p.started
+        parent = p.ppid
+        break
+    }
+    if !found {
+        d.gone = true
+        return d
+    }
+    for p in data.procs {
+        if p.pid == parent && parent != 0 { d.parent = "${p.name} (${parent})" }
+    }
+    for port in data.ports {
+        if port.pid == pid { d.ports.push("${port.proto} ${port.port} (${port.address})") }
+    }
+    if std.os.target() is .Windows {
+        read_windows_detail(mut d, started)
+    } else if std.os.target() is .MacOs {
+        read_macos_detail(mut d)
+    } else {
+        read_linux_detail(mut d, started, data.uptime)
+    }
+    d
+}

@@ -38,6 +38,10 @@ pub extern service WinSys {
     fn token_info(token: u64, class: u32, @ptr mut out: [u8], len: u32, mut needed: u32) -> i32 = "GetTokenInformation";
     @target(os: "windows")
     fn account_name(system: u64, @ptr sid: [u8], @ptr mut name: [u16], mut name_len: u32, @ptr mut domain: [u16], mut domain_len: u32, mut kind: u32) -> i32 = "LookupAccountSidW";
+    @target(os: "windows")
+    fn process_info(process: u64, class: u32, @ptr mut out: [u8], len: u32, mut used: u32) -> i32 = "NtQueryInformationProcess";
+    @target(os: "windows")
+    fn image_name(process: u64, flags: u32, @ptr mut name: [u16], mut size: u32) -> i32 = "QueryFullProcessImageNameW";
 }
 
 pub fn le16(b: [u8], at: u64) -> u32 {
@@ -371,7 +375,7 @@ pub fn parse_netstat_windows(text: str, procs: Vec<Proc>) -> Vec<Port> {
             if p.pid == pid { owner = "${p.name} (${pid})" }
         }
         let proto = if tcp { "tcp" } else { "udp" }
-        out.push(Port { proto: proto.clone(), port, address, inode: 0, owner })
+        out.push(Port { proto: proto.clone(), port, address, inode: 0, owner, pid })
     }
     out
 }

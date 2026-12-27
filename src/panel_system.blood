@@ -59,7 +59,7 @@ pub fn paint_disks(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
     }
 }
 
-pub fn paint_network(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
+pub fn paint_network(mut g: terminal.Grid, mut a: App, t: Theme, body: Rect) {
     let chart_h = std.num.max(body.h / 2, 7)
     let chart = card(mut g, t, box_at(0, body.y, body.w, chart_h), 0xF06F3, "traffic", "download above, upload below", t.good)
     mirrored_network(mut g, a, t, chart)
@@ -88,26 +88,30 @@ pub fn paint_network(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
     let py = y + if_h
     if body.y + body.h < py + 3 { return }
     let py_h = body.y + body.h - py
-    // Say so when the window is too short for every port.
-    let fits = (if py_h > 3 { py_h - 3 } else { 0 }) * (if body.w >= 124 { 2 } else { 1 })
-    let note = if a.data.ports.len() > fits { "${a.data.ports.len()} open, ${fits} shown" } else { "${a.data.ports.len()} open" }
-    let p = card(mut g, t, box_at(0, py, body.w, py_h), 0xF048B, "listening ports", note, t.peach)
+    let p = card(mut g, t, box_at(0, py, body.w, py_h), 0xF048B, "listening ports", "${a.data.ports.len()} open", t.peach)
+    if p.h < 2 { return }
     row_pair(mut g, p, 0, "PROTO  PORT    REACHABLE FROM    PROCESS", "", ink(t.dim, t.panel), ink(t.dim, t.panel))
     // Ports spill into a second column when one is not enough.
-    let per = if p.h > 1 { p.h - 1 } else { 0 }
+    let per = p.h - 1
     let columns = if p.w >= 120 { 2u64 } else { 1 }
     let cw = p.w / columns
-    for i in 0..a.data.ports.len() {
-        if per == 0 || i / per >= columns { break }
-        let x = p.x + (i / per) * cw
-        let line = p.y + 1 + i % per
+    a.port_columns = columns
+    a.ports_at.fit(a.data.ports.len(), per * columns)
+    a.list_area = box_at(p.x, p.y + 1, cw * columns, per)
+    for n in 0..per * columns {
+        let i = a.ports_at.offset + n
+        if i >= a.data.ports.len() { break }
+        let x = p.x + (n / per) * cw
+        let line = p.y + 1 + n % per
+        let bg = if i == a.ports_at.selected { t.select } else { t.panel }
+        if i == a.ports_at.selected { fill(mut g, box_at(x, line, cw - 1, 1), bg) }
         let exposed = a.data.ports[i].address == "all interfaces"
-        let _ = put(mut g, x, line, 6, a.data.ports[i].proto, ink(t.dim, t.panel))
-        let _ = put(mut g, x + 7, line, 6, "${a.data.ports[i].port}", strong(t.title, t.panel))
-        let _ = put(mut g, x + 15, line, 17, a.data.ports[i].address, ink(if exposed { t.warn } else { t.good }, t.panel))
+        let _ = put(mut g, x, line, 6, a.data.ports[i].proto, ink(t.dim, bg))
+        let _ = put(mut g, x + 7, line, 6, "${a.data.ports[i].port}", strong(t.title, bg))
+        let _ = put(mut g, x + 15, line, 17, a.data.ports[i].address, ink(if exposed { t.warn } else { t.good }, bg))
         let owner = if a.data.ports[i].owner.len() > 0 { a.data.ports[i].owner.clone() } else { "another user" }
         if cw > 34 {
-            let _ = put(mut g, x + 33, line, cw - 34, owner, ink(t.text, t.panel))
+            let _ = put(mut g, x + 33, line, cw - 34, owner, ink(t.text, bg))
         }
     }
 }

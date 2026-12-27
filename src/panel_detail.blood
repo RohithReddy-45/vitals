@@ -1,0 +1,92 @@
+/// The details of one process, over whichever panel it was opened from.
+namespace vitals
+
+/// `text` cut into pieces at most `room` columns wide, at most `lines` of them.
+pub fn wrapped(text: str, room: u64, lines: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if room == 0 || lines == 0 { return out }
+    let line = ""
+    let used = 0u64
+    for c in text.chars() {
+        if used == room {
+            out.push(line.clone())
+            line = ""
+            used = 0
+            if out.len() == lines { break }
+        }
+        line.push(std.text.from_scalar(c.to_u64().to_u32()))
+        used += 1
+    }
+    if out.len() < lines && line.len() > 0 { out.push(line.clone()) }
+    // Say that there was more.
+    if out.len() == lines && width(text) > room * lines && room > 1 {
+        let last = lines - 1
+        let kept = ""
+        let n = 0u64
+        for c in out[last].chars() {
+            if n + 1 == room { break }
+            kept.push(std.text.from_scalar(c.to_u64().to_u32()))
+            n += 1
+        }
+        kept.push("…")
+        out[last] = kept
+    }
+    out
+}
+
+pub fn paint_detail(mut g: terminal.Grid, a: App, t: Theme, cols: u64, rows: u64) {
+    if a.inspect == 0 { return }
+    let w = std.num.min(cols, 100)
+    let h = std.num.min(rows, 24)
+    let r = card(mut g, t, box_at((cols - w) / 2, (rows - h) / 2, w, h), 0xF0493, "process ${a.inspect}", "", t.accent)
+    if r.h < 3 || r.w < 20 { return }
+    let keys = "x terminate   K kill   esc close"
+    let _ = put(mut g, r.x, r.y + r.h - 1, r.w, keys, ink(t.warn, t.panel))
+    let d = a.detail.pid
+    if d != a.inspect || a.detail.gone {
+        let _ = put(mut g, r.x, r.y, r.w, "this process has ended", ink(t.dim, t.panel))
+        return
+    }
+    let _ = put(mut g, r.x, r.y, r.w, a.detail.name, strong(t.title, t.panel))
+
+    let cpu = a.detail.cpu
+    let size = human(a.detail.rss)
+    let threads = if a.detail.threads == 1 { "thread" } else { "threads" }
+    let facts: Vec<(str, str)> = [
+        ("user", if a.detail.user.len() > 0 { a.detail.user.clone() } else { "-" }),
+        ("state", "${a.detail.state}  ·  ${a.detail.threads} ${threads}"),
+        ("using", "${cpu / 10}.${cpu % 10}% CPU  ·  ${size} memory"),
+    ]
+    if a.detail.age > 0 { facts.push(("running", duration(a.detail.age))) }
+    if a.detail.parent.len() > 0 { facts.push(("parent", a.detail.parent.clone())) }
+    if a.detail.read > 0 || a.detail.written > 0 {
+        let read = human(a.detail.read)
+        let written = human(a.detail.written)
+        facts.push(("disk", "${read} read  ·  ${written} written"))
+    }
+    if a.detail.open_files > 0 { facts.push(("files", "${a.detail.open_files} open")) }
+    for i in 0..a.detail.ports.len() {
+        facts.push((if i == 0 { "ports" } else { "" }, a.detail.ports[i].clone()))
+        if i == 3 { break }
+    }
+    let label = 10u64
+    let room = r.w - label
+    // Long values wrap; the command, the one worth reading in full, comes last and gets the rest.
+    if a.detail.cwd.len() > 0 { facts.push(("folder", keep_end(a.detail.cwd, room))) }
+    if a.detail.exe.len() > 0 { facts.push(("program", keep_end(a.detail.exe, room))) }
+
+    let line = r.y + 2
+    let end = r.y + r.h - 2
+    for f in facts {
+        if line >= end { return }
+        let _ = put(mut g, r.x, line, label, f.0, ink(t.accent, t.panel))
+        let _ = put(mut g, r.x + label, line, room, f.1, ink(t.text, t.panel))
+        line += 1
+    }
+    if a.detail.cmd.len() == 0 || line >= end { return }
+    let _ = put(mut g, r.x, line, label, "command", ink(t.accent, t.panel))
+    for piece in wrapped(a.detail.cmd, room, end - line) {
+        let _ = put(mut g, r.x + label, line, room, piece, ink(t.title, t.panel))
+        line += 1
+    }
+}

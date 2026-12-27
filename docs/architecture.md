@@ -29,8 +29,10 @@ back to that task to be freed.
 | `platform.blood` | Paths, signals and trash |
 | `scan.blood` | Disk scanner and tree |
 | `update.blood` | `vitals update` |
-| `modules.blood` | Finding `node_modules` folders and deleting them |
-| `panel_modules.blood` | The `node_modules` panel |
+| `cleanup.blood` | Finding rebuildable folders and deleting them |
+| `panel_cleanup.blood` | The cleanup panel |
+| `detail.blood` | Reading one process's details |
+| `panel_detail.blood` | The details view |
 | `prefs.blood` | The config file |
 | `draw.blood` | Cards, meters, rings, braille graphs, big digits |
 | `theme.blood`, `fmt.blood` | Colours, number formatting |

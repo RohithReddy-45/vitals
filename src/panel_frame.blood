@@ -78,7 +78,10 @@ priv fn paint_header(mut g: terminal.Grid, mut a: App, t: Theme, cols: u64) {
 priv fn hints(a: App) -> Vec<(str, str)> {
     if a.typing { return [("enter", "keep filter"), ("esc", "clear")] }
     if a.tab == TAB_PROC {
-        return [("↑↓", "select"), ("s", "sort"), ("/", "filter"), ("x", "terminate"), ("K", "kill"), ("?", "help"), ("q", "quit")]
+        return [("↑↓", "select"), ("enter", "details"), ("s", "sort"), ("/", "filter"), ("x", "terminate"), ("K", "kill"), ("?", "help"), ("q", "quit")]
+    }
+    if a.tab == TAB_NET {
+        return [("↑↓", "select a port"), ("enter", "details"), ("x", "terminate"), ("K", "kill"), ("?", "help"), ("q", "quit")]
     }
     if a.tab == TAB_CLEAN {
         if a.scanning { return [("esc", "stop scan"), ("q", "quit")] }
@@ -114,7 +117,7 @@ priv fn dialog(mut g: terminal.Grid, t: Theme, cols: u64, rows: u64, w: u64, h: 
 }
 
 priv fn paint_help(mut g: terminal.Grid, t: Theme, cols: u64, rows: u64) {
-    let r = dialog(mut g, t, cols, rows, 66, 25, "keys", t.accent)
+    let r = dialog(mut g, t, cols, rows, 66, 26, "keys", t.accent)
     let keys: Vec<(str, str)> = [
         ("1 - 9", "open a panel (or click its name)"),
         ("tab / shift-tab", "next / previous panel"),
@@ -125,7 +128,8 @@ priv fn paint_help(mut g: terminal.Grid, t: Theme, cols: u64, rows: u64) {
         ("↑ ↓ pgup pgdn", "move (mouse wheel works too)"),
         ("s / click title", "processes: sort, again to reverse"),
         ("/", "processes: filter · space: scan /"),
-        ("x / K", "processes: terminate / kill"),
+        ("x / K", "processes and ports: terminate / kill"),
+        ("enter", "processes and ports: details"),
         ("enter or →", "space: open folder"),
         ("backspace or ←", "space: go up"),
         ("v", "space: next view"),
@@ -245,12 +249,13 @@ pub fn paint(mut g: terminal.Grid, mut a: App, cols: u64, rows: u64) {
         2 => paint_memory(mut g, a, t, body),
         3 => paint_disks(mut g, a, t, body),
         4 => paint_space(mut g, mut a, t, body),
-        5 => paint_network(mut g, a, t, body),
+        5 => paint_network(mut g, mut a, t, body),
         6 => paint_processes(mut g, mut a, t, body),
         7 => paint_sensors(mut g, a, t, body),
         _ => paint_cleanup(mut g, mut a, t, body),
     }
     paint_footer(mut g, a, t, cols, rows - 1)
+    paint_detail(mut g, a, t, cols, rows)
     if a.help { paint_help(mut g, t, cols, rows) }
     if a.picking { paint_picker(mut g, a, t, cols, rows) }
     paint_confirm(mut g, a, t, cols, rows)
