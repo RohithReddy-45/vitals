@@ -9,13 +9,12 @@ pub const TAB_SPACE: u64 = 4
 pub const TAB_NET: u64 = 5
 pub const TAB_PROC: u64 = 6
 pub const TAB_SENSORS: u64 = 7
-pub const TAB_MODULES: u64 = 8
+pub const TAB_CLEAN: u64 = 8
 pub const TAB_COUNT: u64 = 9
 
 pub const SPACE_TREE: u64 = 0
 pub const SPACE_LARGEST: u64 = 1
 pub const SPACE_TYPES: u64 = 2
-pub const SPACE_CLEANUP: u64 = 3
 
 pub const HISTORY: u64 = 600
 
@@ -30,7 +29,7 @@ pub fn short_name(i: u64) -> str {
         5 => "Net",
         6 => "Proc",
         7 => "Sens",
-        _ => "node",
+        _ => "clean",
     }
 }
 
@@ -44,7 +43,7 @@ pub fn tab_name(i: u64) -> str {
         5 => "Network",
         6 => "Processes",
         7 => "Sensors",
-        _ => "node_modules",
+        _ => "cleanup",
     }
 }
 
@@ -146,7 +145,7 @@ pub struct App {
     /// The top of the system disk.
     root: str = "/"
     at: u64 = 0
-    /// The project folder opened from the node_modules tab; going back from it returns there.
+    /// The project folder opened from the cleanup tab; going back from it returns there.
     came_from: Option<u64> = .None
     space_view: u64 = 0
     rows: Vec<u64> = []
@@ -154,13 +153,15 @@ pub struct App {
     scanned_files: u64 = 0
     scanned_bytes: u64 = 0
 
-    /// The `node_modules` folders listed on the Modules tab, and its place in them.
-    mods: Vec<u64> = []
-    modules: Scroll = Scroll {}
-    /// `node_modules` nodes ticked for deleting together.
+    /// The folders listed on the cleanup tab, and its place in them.
+    junk: Vec<u64> = []
+    junk_at: Scroll = Scroll {}
+    /// Folders ticked for deleting together.
     marked: Vec<u64> = []
     /// Longest untouched first, instead of biggest first.
     by_age: bool = false
+    /// The one folder name the list is narrowed to, or empty for all of them.
+    only: str = ""
     /// The folders being asked about or deleted, with their nodes.
     doomed: Vec<(str, u64)> = []
     /// Deletions still to hear back about.
@@ -326,9 +327,26 @@ pub fn hottest(sensors: Vec<Sensor>) -> u64 {
     best
 }
 
-/// Rebuilds the rows of the Modules tab.
-pub fn App.refresh_modules(mut a: App) {
-    a.mods = if a.has_tree { module_rows(a.tree, a.by_age) } else { [] }
+/// Rebuilds the rows of the cleanup tab.
+pub fn App.refresh_cleanup(mut a: App) {
+    a.junk = if a.has_tree { junk_rows(a.tree, a.by_age, a.only) } else { [] }
+}
+
+/// Narrows the cleanup list to the next folder name on it, and after the last shows them all.
+pub fn App.next_filter(mut a: App) {
+    let names = junk_names(a.tree)
+    let next = if a.only.len() == 0 { 0u64 } else {
+        let at = names.len()
+        for i in 0..names.len() {
+            if names[i] == a.only { at = i }
+        }
+        at + 1
+    }
+    a.only = if next < names.len() { names[next].clone() } else { "" }
+    a.junk_at = Scroll {}
+    // Ticks on rows that are hidden would be deleted unseen.
+    a.marked = []
+    a.refresh_cleanup()
 }
 
 /// Rebuilds the rows of the current Space view.
@@ -339,8 +357,6 @@ pub fn App.refresh_space(mut a: App) {
         children(a.tree, a.at)
     } else if a.space_view == SPACE_LARGEST {
         a.tree.largest.clone()
-    } else if a.space_view == SPACE_CLEANUP {
-        a.tree.cleanup.clone()
     } else {
         []
     }
@@ -354,11 +370,11 @@ pub fn App.adopt_tree(mut a: App, move t: Tree) {
     a.at = 0
     a.came_from = .None
     a.space = Scroll {}
-    a.modules = Scroll {}
+    a.junk_at = Scroll {}
     a.marked = []
     a.doomed = []
     a.refresh_space()
-    a.refresh_modules()
+    a.refresh_cleanup()
 }
 
 /// One deletion has finished; `why` is empty if the folder is gone.
@@ -389,5 +405,5 @@ pub fn App.dropped(mut a: App, node: u64) {
     }
     a.marked = kept
     a.refresh_space()
-    a.refresh_modules()
+    a.refresh_cleanup()
 }

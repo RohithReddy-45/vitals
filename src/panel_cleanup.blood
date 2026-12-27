@@ -1,22 +1,22 @@
-/// The node_modules tab: every `node_modules` folder of the scan, and which to delete.
+/// The cleanup tab: every rebuildable folder of the scan, and which to delete.
 namespace vitals
 
 pub fn age(days: u64) -> str {
     if days == UNKNOWN_AGE { "unknown" } else if days == 0 { "today" } else if days < 60 { "${days}d" } else if days < 730 { "${days / 30}mo" } else { "${days / 365}y" }
 }
 
-/// The `node_modules` folders, each named after the project that holds it.
-pub fn paint_modules(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect) {
+/// The rebuildable folders, each shown with the project that holds it and what it is called.
+pub fn paint_cleanup(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect) {
     if a.scanning || !a.has_tree {
         paint_scanning(mut g, a, t, outer)
         return
     }
     let total = 0u64
-    for n in a.mods { total += a.tree.nodes[n].size }
+    for n in a.junk { total += a.tree.nodes[n].size }
     let ticked = 0u64
     for n in a.marked { ticked += a.tree.nodes[n].size }
     let whole = human(total)
-    let note = "${whole} in ${a.mods.len()}"
+    let note = "${whole} in ${a.junk.len()}"
     if a.marked.len() > 0 {
         let h = human(ticked)
         note = "${a.marked.len()} marked, ${h} of ${whole}"
@@ -26,26 +26,31 @@ pub fn paint_modules(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect) {
         note.push(" · freed ${h}")
     }
     if a.removing > 0 { note.push(" · deleting ${a.removing}…") }
-    if a.tree.not_listed > 0 { note.push(" · ${a.tree.not_listed} in trash, stores or builds not listed") }
+    if a.tree.not_listed > 0 { note.push(" · ${a.tree.not_listed} node_modules in trash, stores or builds not listed") }
     // A stopped scan has only seen part of each folder.
     if a.tree.truncated { note.push(" · SCAN STOPPED EARLY, press r") }
-    let r = card(mut g, t, outer, 0xF0399, "node_modules", note, t.accent)
+    let title = if a.only.len() > 0 { "cleanup: ${a.only}" } else { "cleanup" }
+    let r = card(mut g, t, outer, 0xF00E2, title, note, t.accent)
     if r.h < 2 { return }
-    if a.mods.len() == 0 {
-        let _ = put(mut g, r.x, r.y, r.w, "no node_modules folders under ${a.tree.root}", ink(t.dim, t.panel))
+    if a.junk.len() == 0 {
+        let _ = put(mut g, r.x, r.y, r.w, "nothing to clean up under ${a.tree.root}", ink(t.dim, t.panel))
         return
     }
 
     let bar_w = if r.w >= 100 { 20u64 } else if r.w >= 76 { 10 } else { 0 }
-    let tail = bar_w + 28
+    // The folder's name has a column of its own, where there is room.
+    let kind_w = if r.w >= 70 { 15u64 } else { 0 }
+    let tail = bar_w + 28 + kind_w
 
     // Column titles, which also sort when clicked.
     let size_x = r.x + r.w - bar_w - 11
     let age_x = size_x - 8
+    let kind_x = if age_x > kind_w { age_x - kind_w } else { 0 }
     let _ = put(mut g, r.x + 2, r.y, r.w - 2, "project", ink(t.dim, t.panel))
     if r.w > tail {
         let changed = if a.by_age { "changed▾" } else { "changed" }
         let sized = if a.by_age { "size" } else { "size▾" }
+        if kind_w > 0 { let _ = put(mut g, kind_x + 1, r.y, kind_w - 1, "folder", ink(t.dim, t.panel)) }
         put_right(mut g, age_x, age_x + 8, r.y, changed, ink(if a.by_age { t.accent } else { t.dim }, t.panel))
         put_right(mut g, size_x, size_x + 10, r.y, sized, ink(if a.by_age { t.dim } else { t.accent }, t.panel))
         a.headers.push((box_at(age_x, r.y, 8, 1), 1))
@@ -53,16 +58,16 @@ pub fn paint_modules(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect) {
     }
 
     let list = box_at(r.x, r.y + 1, r.w, r.h - 1)
-    a.modules.fit(a.mods.len(), list.h)
+    a.junk_at.fit(a.junk.len(), list.h)
     a.list_area = list
     let top = 1u64
-    for n in a.mods { top = std.num.max(top, a.tree.nodes[n].size) }
+    for n in a.junk { top = std.num.max(top, a.tree.nodes[n].size) }
     for line in 0..list.h {
-        let at = a.modules.offset + line
-        if at >= a.mods.len() { break }
-        let n = a.mods[at]
+        let at = a.junk_at.offset + line
+        if at >= a.junk.len() { break }
+        let n = a.junk[at]
         let y = list.y + line
-        let chosen = at == a.modules.selected
+        let chosen = at == a.junk_at.selected
         let zebra = if line % 2 == 1 { mix(t.panel, t.track, 2, 5) } else { t.panel }
         let bg = if chosen { t.select } else { zebra }
         fill(mut g, box_at(r.x - 1, y, r.w + 2, 1), bg)
@@ -71,7 +76,7 @@ pub fn paint_modules(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect) {
         let ticked_row = a.marked.contains(n)
         dot(mut g, r.x, y, if ticked_row { 0x25CF } else { 0x25CB }, ink(if ticked_row { t.bad } else { t.dim }, bg))
         if r.w <= tail { continue }
-        let found = module_at(a.tree, n)
+        let found = junk_of(a.tree, n)
         let busy = a.removing > 0 && a.doomed.any { d => d.1 == n }
         let tag = if busy { "deleting" } else if found.careful { "careful" } else { "" }
         let room = r.w - tail - (if tag.len() > 0 { width(tag) + 2 } else { 0 })
@@ -81,6 +86,7 @@ pub fn paint_modules(mut g: terminal.Grid, mut a: App, t: Theme, outer: Rect) {
         let used = put(mut g, r.x + 2, y, room, label, if chosen { strong(t.title, bg) } else { ink(t.text, bg) })
         if tag.len() > 0 { let _ = put(mut g, r.x + 4 + used, y, width(tag), tag, ink(if busy { t.accent } else { t.warn }, bg)) }
 
+        if kind_w > 0 { let _ = put(mut g, kind_x + 1, y, kind_w - 1, found.name, ink(t.accent2, bg)) }
         put_right(mut g, age_x, age_x + 8, y, age(found.days), ink(t.dim, bg))
         let size = human(a.tree.nodes[n].size)
         put_right(mut g, size_x, size_x + 10, y, size, strong(t.title, bg))

@@ -11,7 +11,7 @@ pub fn tab_icon(i: u64) -> u32 {
         5 => 0xF06F3,
         6 => 0xF0493,
         7 => 0xF050F,
-        _ => 0xF0399,
+        _ => 0xF00E2,
     }
 }
 
@@ -80,13 +80,13 @@ priv fn hints(a: App) -> Vec<(str, str)> {
     if a.tab == TAB_PROC {
         return [("↑↓", "select"), ("s", "sort"), ("/", "filter"), ("x", "terminate"), ("K", "kill"), ("?", "help"), ("q", "quit")]
     }
-    if a.tab == TAB_MODULES {
+    if a.tab == TAB_CLEAN {
         if a.scanning { return [("esc", "stop scan"), ("q", "quit")] }
-        return [("space", "mark"), ("a", "all"), ("x", "delete"), ("d", "trash"), ("s", "sort"), ("enter", "open"), ("r", "rescan"), ("?", "help"), ("q", "quit")]
+        return [("space", "mark"), ("a", "all"), ("x", "delete"), ("d", "trash"), ("s", "sort"), ("f", "filter"), ("enter", "open"), ("r", "rescan"), ("?", "help"), ("q", "quit")]
     }
     if a.tab == TAB_SPACE {
         if a.scanning { return [("esc", "stop scan"), ("q", "quit")] }
-        let back = if a.came_from is .Some(opened) && opened == a.at { "back to node_modules" } else { "back" }
+        let back = if a.came_from is .Some(opened) && opened == a.at { "back to cleanup" } else { "back" }
         return [("→", "open"), ("←", back), ("v", "view"), ("d", "trash"), ("r", "rescan"), ("~", "home"), ("/", "root"), ("?", "help"), ("q", "quit")]
     }
     [("1-9", "panels"), ("tab", "next"), ("space", "pause"), ("+/-", "speed"), ("T", "themes"), ("b", "transparency"), ("?", "help"), ("q", "quit")]
@@ -129,8 +129,8 @@ priv fn paint_help(mut g: terminal.Grid, t: Theme, cols: u64, rows: u64) {
         ("enter or →", "space: open folder"),
         ("backspace or ←", "space: go up"),
         ("v", "space: next view"),
-        ("space / a", "node_modules: mark one / all"),
-        ("x / s", "node_modules: delete for good / sort"),
+        ("space / a", "cleanup: mark one / all"),
+        ("x / s / f", "cleanup: delete / sort / filter"),
         ("d", "space: move to trash"),
         ("r", "space: rescan"),
         ("~", "space: scan home"),
@@ -165,9 +165,9 @@ priv fn paint_confirm(mut g: terminal.Grid, a: App, t: Theme, cols: u64, rows: u
         }
         .Remove { size, careful } => {
             title = "delete for good"
-            first = if a.doomed.len() == 1 { a.doomed[0].0.clone() } else { "${a.doomed.len()} node_modules folders" }
+            first = if a.doomed.len() == 1 { a.doomed[0].0.clone() } else { "${a.doomed.len()} folders" }
             let h = human(size)
-            second = "${h}. Not moved to the trash; reinstall to get it back."
+            second = "${h}. Not moved to the trash; rebuild or reinstall to get it back."
             if careful > 0 {
                 third = if a.doomed.len() == 1 { "Careful: an installed program may need this." } else { "Careful: ${careful} may belong to installed programs." }
             }
@@ -248,7 +248,7 @@ pub fn paint(mut g: terminal.Grid, mut a: App, cols: u64, rows: u64) {
         5 => paint_network(mut g, a, t, body),
         6 => paint_processes(mut g, mut a, t, body),
         7 => paint_sensors(mut g, a, t, body),
-        _ => paint_modules(mut g, mut a, t, body),
+        _ => paint_cleanup(mut g, mut a, t, body),
     }
     paint_footer(mut g, a, t, cols, rows - 1)
     if a.help { paint_help(mut g, t, cols, rows) }

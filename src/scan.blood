@@ -27,8 +27,7 @@ pub struct Tree {
     root: str = ""
     nodes: Vec<Node> = []
     largest: Vec<u64> = []
-    cleanup: Vec<u64> = []
-    modules: Vec<Module> = []
+    junk: Vec<Junk> = []
     /// `node_modules` folders left off that list: in a trash or a store, or not really one.
     not_listed: u64 = 0
     kinds: Vec<Kind> = []
@@ -159,15 +158,6 @@ pub fn kind_of(name: str) -> u64 {
 
 fn kind_names() -> Vec<str> {
     ["Video", "Images", "Audio", "Archives & disk images", "Documents", "Source & config", "Binaries & data", "Other"]
-}
-
-/// Directory names whose contents can normally be rebuilt or downloaded again.
-pub fn is_rebuildable(name: str) -> bool {
-    match name {
-        "node_modules" | ".cache" | "target" | "__pycache__" | ".next" | ".turbo" | ".gradle" | ".venv" | "venv"
-            | "DerivedData" | ".pytest_cache" | ".mypy_cache" | "_cacache" => true,
-        _ => false,
-    }
 }
 
 priv fn keep_largest(mut t: Tree, at: u64) {
@@ -441,25 +431,13 @@ pub fn scan_folding(
         i -= 1
     }
 
-    // A rebuildable directory inside another one is already counted by the outer one.
-    let covered: Vec<bool> = Vec.filled(t.nodes.len(), false)
     for j in 1..t.nodes.len() {
-        let parent = t.nodes[j].parent
-        let inside = covered[parent]
-        let junk = t.nodes[j].dir && is_rebuildable(t.nodes[j].name)
-        covered[j] = inside || junk
-        if junk && !inside && t.nodes[j].size > 1_000_000 { t.cleanup.push(j) }
         if !t.nodes[j].dir && !t.nodes[j].folded { keep_largest(mut t, j) }
     }
-    let order: Vec<(u64, u64)> = []
-    for c in t.cleanup { order.push((t.nodes[c].size, c)) }
-    order.sort_by { a, b => b.0.cmp(a.0) }
-    t.cleanup.clear()
-    for pair in order { t.cleanup.push(pair.1) }
 
     let now = std.sys.Clock.wall().ns
     let not_listed = 0u64
-    t.modules = find_modules(t, if now > 0 { now.to_u64() / 1_000_000_000 } else { 0 }, mut not_listed)
+    t.junk = find_junk(t, if now > 0 { now.to_u64() / 1_000_000_000 } else { 0 }, mut not_listed)
     t.not_listed = not_listed
 
     t.millis = (std.perf.now_ns() - started) / 1_000_000
@@ -501,9 +479,4 @@ pub fn forget(mut t: Tree, at: u64) {
         if !t.nodes[i].gone { kept.push(i) }
     }
     t.largest = kept
-    let still: Vec<u64> = []
-    for i in t.cleanup {
-        if !t.nodes[i].gone { still.push(i) }
-    }
-    t.cleanup = still
 }

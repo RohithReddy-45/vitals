@@ -38,7 +38,6 @@ priv fn busy_app() -> App {
     }
     for i in 1..41u64 {
         t.largest.push(i)
-        t.cleanup.push(i)
     }
     t.kinds.push(Kind { name: "Video", size: 40_000, files: 40 })
     a.adopt_tree(move t)
@@ -64,7 +63,7 @@ test "every panel paints at any size, with data and without" {
             for tab in 0..TAB_COUNT {
                 full.tab = tab
                 empty.tab = tab
-                for view in 0..4u64 {
+                for view in 0..3u64 {
                     if tab != TAB_SPACE && view > 0 { continue }
                     full.space_view = view
                     full.refresh_space()
@@ -256,16 +255,14 @@ test "scan totals allocated space, counts hard links once and ignores link targe
 
             let top = children(t, 0)
             assert t.nodes[top[0]].size >= t.nodes[top[1]].size
-            assert t.cleanup.len() == 1
-            assert t.nodes[t.cleanup[0]].name == "node_modules"
+            assert t.junk.len() == 1 && t.junk[0].name == "node_modules"
             assert t.kinds[0].files == 2 && t.kinds[0].size < 2_100_000
 
-            let gone = t.cleanup[0]
+            let gone = t.junk[0].node
             let size = t.nodes[gone].size
             forget(mut t, gone)
             assert t.nodes[0].size == expected - size
-            assert t.cleanup.len() == 0
-            for i in t.largest { assert !t.nodes[i].gone }
+                for i in t.largest { assert !t.nodes[i].gone }
         }
     }
 }
@@ -614,7 +611,7 @@ test "deleting node_modules removes links without following them" {
             link("${root}/store/dep/index.js", "${root}/app/node_modules/.bin/dep")?
             link("${root}/app", "${root}/app/node_modules/self")?
 
-            assert remove_modules("${root}/app/node_modules", []) == ""
+            assert remove_junk("${root}/app/node_modules", []) == ""
             assert !std.sys.Fs.exists("${root}/app/node_modules")?
             assert std.sys.Fs.exists("${root}/store/dep/index.js")?
             assert std.sys.Fs.exists("${root}/app/package.json")?
@@ -633,11 +630,11 @@ test "only a real node_modules folder with nothing mounted inside is deleted" {
             std.sys.Fs.make_dir_all("${root}/b/node_modules/inner")?
             link("${root}/keep", "${root}/a/node_modules")?
 
-            assert remove_modules("${root}/keep", []).len() > 0
-            assert remove_modules("${root}/a/node_modules", []).len() > 0
-            assert remove_modules("${root}/gone/node_modules", []).len() > 0
+            assert remove_junk("${root}/keep", []).len() > 0
+            assert remove_junk("${root}/a/node_modules", []).len() > 0
+            assert remove_junk("${root}/gone/node_modules", []).len() > 0
             let mounted: Vec<MountPoint> = [MountPoint { dir: "${root}/b/node_modules/inner", source: "/dev/x" }]
-            assert remove_modules("${root}/b/node_modules", mounted).len() > 0
+            assert remove_junk("${root}/b/node_modules", mounted).len() > 0
             assert std.sys.Fs.exists("${root}/keep/src")?
             assert std.sys.Fs.exists("${root}/b/node_modules/inner")?
         }
@@ -664,14 +661,14 @@ test "a scan lists the outermost node_modules and flags installed programs" {
         std.sys.Fs.write("${root}/loose/lib/node_modules/y.js", worth)?
 
         let t = scan(root.clone(), Progress.new())
-        assert t.modules.len() == 3
-        for m in t.modules {
+        assert t.junk.len() == 3
+        for m in t.junk {
             let path = path_of(t, m.node)
             assert m.careful == !path.ends_with("/web/node_modules")
         }
-        let rows = module_rows(t, false)
+        let rows = junk_rows(t, false, "")
         assert path_of(t, rows[0]).ends_with("/web/node_modules")
-        assert module_at(t, rows[0]).days == 0
+        assert junk_of(t, rows[0]).days == 0
     }
 }
 
@@ -691,19 +688,19 @@ priv fn modules_app() -> App {
     t.nodes.push(Node { name: "/home/me", dir: true, first: 1, count: 3, size: 600, files: 0 })
     for i in 1..4u64 { t.nodes.push(Node { name: "p${i}", dir: true, first: 3 + i, count: 1, size: i * 100 }) }
     for i in 1..4u64 { t.nodes.push(Node { name: "node_modules", parent: i, dir: true, size: i * 100 }) }
-    t.modules.push(Module { node: 4, days: 400 })
-    t.modules.push(Module { node: 5, days: 3 })
-    t.modules.push(Module { node: 6, days: 1, careful: true })
-    a.tab = TAB_MODULES
+    t.junk.push(Junk { node: 4, name: "node_modules", days: 400 })
+    t.junk.push(Junk { node: 5, name: "node_modules", days: 3 })
+    t.junk.push(Junk { node: 6, name: "node_modules", days: 1, careful: true })
+    a.tab = TAB_CLEAN
     a.adopt_tree(move t)
     a
 }
 
 test "node_modules: sorting, marking and deleting only after a y" {
     let a = modules_app()
-    assert a.mods[0] == 6 && a.mods[2] == 4
+    assert a.junk[0] == 6 && a.junk[2] == 4
     let _ = on_key(mut a, 's', 0)
-    assert a.mods[0] == 4 && a.mods[2] == 6
+    assert a.junk[0] == 4 && a.junk[2] == 6
 
     // Mark all leaves out the one that belongs to an installed program.
     let _ = on_key(mut a, 'a', 0)
@@ -734,7 +731,7 @@ test "node_modules: sorting, marking and deleting only after a y" {
     a.removed("/home/me/p1/node_modules", "")
     a.removed("/home/me/p2/node_modules", "stopped")
     assert a.removing == 0 && a.freed == 100
-    assert a.mods.len() == 2 && a.tree.nodes[0].size == 500
+    assert a.junk.len() == 2 && a.tree.nodes[0].size == 500
     assert frame(mut a, 140, 30).contains("freed 100 B")
 }
 
@@ -747,20 +744,20 @@ test "node_modules is its own tab, and back returns to it from the project" {
     let fresh = App {}
     fresh.home = "/home/me"
     assert on_key(mut fresh, '9', 0) is .Scan { .. }
-    assert fresh.tab == TAB_MODULES
+    assert fresh.tab == TAB_CLEAN
 
     let a = modules_app()
     let _ = on_key(mut a, '5', 0)
     assert a.tab == TAB_SPACE && a.rows.len() == 3
     let _ = on_key(mut a, '9', 0)
     let _ = on_key(mut a, terminal.KEY_DOWN, 0)
-    assert a.modules.selected == 1 && a.space.selected == 0
+    assert a.junk_at.selected == 1 && a.space.selected == 0
     let _ = on_key(mut a, terminal.KEY_ENTER, 0)
     assert a.tab == TAB_SPACE && a.at == 2 && a.rows[a.space.selected] == 5
 
     // The tab is still reachable in the narrowest window.
     let _ = on_key(mut a, '9', 0)
-    assert frame(mut a, 60, 16).contains("node_modules")
+    assert frame(mut a, 60, 16).contains("cleanup")
     assert a.tabs.len() == TAB_COUNT
 }
 
@@ -781,7 +778,7 @@ test "a trashed folder leaves the Modules list and the marks" {
     assert a.marked.contains(4)
     // Node 1 is the project that holds node_modules 4.
     a.dropped(1)
-    assert a.mods.len() == 2 && !a.mods.contains(4) && !a.marked.contains(4)
+    assert a.junk.len() == 2 && !a.junk.contains(4) && !a.marked.contains(4)
     assert a.rows.len() == 2 && a.tree.nodes[0].size == 500
 }
 
@@ -790,14 +787,14 @@ test "node_modules rows and column titles answer the mouse" {
     let _ = frame(mut a, 140, 30)
     let list = a.list_area
     let _ = on_mouse(mut a, terminal.MOUSE_PRESS, list.x, list.y + 1)
-    assert a.marked.len() == 1 && a.marked[0] == 5 && a.modules.selected == 1
+    assert a.marked.len() == 1 && a.marked[0] == 5 && a.junk_at.selected == 1
     let by_age = a.headers[0].0
     let _ = on_mouse(mut a, terminal.MOUSE_PRESS, by_age.x, by_age.y)
-    assert a.by_age && a.mods[0] == 4
+    assert a.by_age && a.junk[0] == 4
     let _ = frame(mut a, 140, 30)
     // The first click selects a row, the second shows its project in Space.
     let _ = on_mouse(mut a, terminal.MOUSE_PRESS, list.x + 8, list.y + 1)
-    assert a.tab == TAB_MODULES && a.modules.selected == 1
+    assert a.tab == TAB_CLEAN && a.junk_at.selected == 1
     let _ = on_mouse(mut a, terminal.MOUSE_PRESS, list.x + 8, list.y + 1)
     assert a.tab == TAB_SPACE
 }
@@ -811,14 +808,14 @@ test "back from a project opened on the node_modules tab returns there" {
     let _ = on_key(mut a, terminal.KEY_DOWN, 0)
     let _ = on_key(mut a, 'l', 0)
     assert a.tab == TAB_SPACE && a.at == 2
-    assert frame(mut a, 140, 30).contains("back to node_modules")
+    assert frame(mut a, 140, 30).contains("back to cleanup")
     // Deeper in, back goes up a folder first.
     let _ = on_key(mut a, 'l', 0)
     assert a.at == 5
     let _ = on_key(mut a, 'h', 0)
     assert a.tab == TAB_SPACE && a.at == 2
     let _ = on_key(mut a, 'h', 0)
-    assert a.tab == TAB_MODULES && a.modules.selected == 1
+    assert a.tab == TAB_CLEAN && a.junk_at.selected == 1
 
     // Arriving at Space any other way, back just goes up.
     let _ = on_key(mut a, 'l', 0)
@@ -945,7 +942,7 @@ test "every tab is on the header whole, at any width" {
             let top = frame(mut a, cols, 20).split("\n")[0].clone()
             assert a.tabs.len() == TAB_COUNT
             // Where names are spelt out, the last one is not cut.
-            if top.contains("Sensors") { assert top.contains("node_modules") }
+            if top.contains("Sensors") { assert top.contains("cleanup") }
         }
     }
 }
@@ -1058,7 +1055,7 @@ test "without icons nothing needs a Nerd Font, and tabs keep names" {
     }
     a.tab = TAB_DASH
     let top = frame(mut a, 90, 30).split("\n")[0].clone()
-    assert top.contains("Mem") && top.contains("node") && top.contains("Dashboard")
+    assert top.contains("Mem") && top.contains("clean") && top.contains("Dashboard")
 }
 
 test "only Windows hides figures behind a zero" {
@@ -1092,8 +1089,8 @@ test "a scan counts what it leaves off the node_modules list" {
         std.sys.Fs.write("${root}/app/package.json", [1])?
         std.sys.Fs.write("${root}/.Trash/old/node_modules/a.js", block)?
         let t = scan(root.clone(), Progress.new())
-        assert t.modules.len() == 1 && t.not_listed == 2
-        assert path_of(t, t.modules[0].node).ends_with("/app/node_modules")
+        assert t.junk.len() == 1 && t.not_listed == 2
+        assert path_of(t, t.junk[0].node).ends_with("/app/node_modules")
     }
 }
 
@@ -1161,10 +1158,10 @@ test "Windows: deleting node_modules leaves what its junctions and links point a
 
             // Nothing reached through a link is scanned, so nothing there is listed twice.
             let t = scan(root.clone(), Progress.new())
-            assert t.modules.len() <= 1
+            assert t.junk.len() <= 1
             assert t.nodes[0].files < 20
 
-            assert remove_modules("${root}/app/node_modules", []) == ""
+            assert remove_junk("${root}/app/node_modules", []) == ""
             assert !std.sys.Fs.exists("${root}/app/node_modules")?
             assert std.sys.Fs.exists("${root}/store/dep/index.js")?
             assert std.sys.Fs.exists("${root}/app/package.json")?
@@ -1181,7 +1178,7 @@ test "Windows: a junction named node_modules is not deleted through" {
             std.sys.Fs.make_dir_all("${root}/keep/inside")?
             std.sys.Fs.make_dir_all("${root}/a")?
             mklink("/J", "${root}/a/node_modules", "${root}/keep")?
-            assert remove_modules("${root}/a/node_modules", []).len() > 0
+            assert remove_junk("${root}/a/node_modules", []).len() > 0
             assert std.sys.Fs.exists("${root}/keep/inside")?
         }
     }
@@ -1218,4 +1215,85 @@ test "a disk's performance record" {
     let d = parse_disk_performance(b, 2)
     assert d.name == "disk2" && d.read == 4096 && d.written == 8192
     assert d.busy_ms == (0x2720 - 0x10) / 10_000
+}
+
+priv fn run_git(dir: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, dir)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run(cmd)?
+}
+
+test "only folders proven rebuildable are offered, and nothing Git tracks" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let stamp = std.perf.now_ns()
+        let root = "/tmp/vitals-clean-test-${stamp}"
+        std.sys.Fs.make_dir_all(root)?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        let big: Vec<u8> = Vec.filled(2_000_000, 1u8)
+        // A Rust project, a folder that only shares a name, and Python.
+        for dir in ["rust/target/debug", "notes/target", "py/.venv/lib", "py/pkg/__pycache__", "repo/build", "repo/dist", "repo/out/build", "vendored/node_modules", "plain/build"] {
+            std.sys.Fs.make_dir_all("${root}/${dir}")?
+        }
+        std.sys.Fs.write("${root}/rust/Cargo.toml", [1])?
+        std.sys.Fs.write("${root}/rust/target/debug/app", big)?
+        std.sys.Fs.write("${root}/notes/target/plan.txt", big)?
+        std.sys.Fs.write("${root}/py/.venv/pyvenv.cfg", [1])?
+        std.sys.Fs.write("${root}/py/.venv/lib/x.so", big)?
+        std.sys.Fs.write("${root}/py/pkg/__pycache__/m.pyc", big)?
+        std.sys.Fs.write("${root}/plain/package.json", [1])?
+        std.sys.Fs.write("${root}/plain/build/bundle.js", big)?
+        // In the repository `dist` is ignored, `build` is written by hand.
+        std.sys.Fs.write("${root}/repo/package.json", [1])?
+        std.sys.Fs.write("${root}/repo/.gitignore", [100, 105, 115, 116, 10])?
+        std.sys.Fs.write("${root}/repo/build/script.js", big)?
+        std.sys.Fs.write("${root}/repo/dist/app.js", big)?
+        std.sys.Fs.write("${root}/vendored/package.json", [1])?
+        std.sys.Fs.write("${root}/vendored/node_modules/patched.js", big)?
+        for repo in ["repo", "vendored"] {
+            run_git("${root}/${repo}", ["init", "-q"])?
+        }
+        run_git("${root}/repo", ["add", "build"])?
+        run_git("${root}/vendored", ["add", "-f", "node_modules"])?
+
+        let t = scan(root.clone(), Progress.new())
+        let found: Vec<str> = []
+        for j in t.junk {
+            let path = path_of(t, j.node)
+            found.push(path[root.len() + 1..path.len()].clone())
+        }
+        found.sort_by { x, y => x.cmp(y) }
+        assert found.len() == 4
+        assert found[0] == "py/.venv" && found[1] == "py/pkg/__pycache__" && found[2] == "repo/dist" && found[3] == "rust/target"
+
+        // Deleting checks again: the reason it could go has to hold still.
+        assert remove_junk("${root}/notes/target", []).len() > 0
+        assert remove_junk("${root}/repo/build", []).len() > 0
+        assert remove_junk("${root}/vendored/node_modules", []).len() > 0
+        assert remove_junk("${root}/plain/build", []).len() > 0
+        assert remove_junk("${root}/rust/src", []).len() > 0
+        std.sys.Fs.remove_tree("${root}/py/.venv/pyvenv.cfg")?
+        assert remove_junk("${root}/py/.venv", []).len() > 0
+        assert remove_junk("${root}/rust/target", []) == ""
+        assert remove_junk("${root}/repo/dist", []) == ""
+        assert std.sys.Fs.exists("${root}/repo/build/script.js")?
+        assert std.sys.Fs.exists("${root}/notes/target/plan.txt")?
+        assert !std.sys.Fs.exists("${root}/rust/target")?
+    }
+}
+
+test "f narrows the cleanup list and forgets what was ticked" {
+    let a = modules_app()
+    a.tree.junk[1].name = "target"
+    a.refresh_cleanup()
+    let _ = on_key(mut a, 'a', 0)
+    assert a.marked.len() > 0
+    let _ = on_key(mut a, 'f', 0)
+    assert a.only == "node_modules" && a.junk.len() == 2 && a.marked.len() == 0
+    let _ = on_key(mut a, 'f', 0)
+    assert a.only == "target" && a.junk.len() == 1
+    assert frame(mut a, 140, 30).contains("cleanup: target")
+    let _ = on_key(mut a, 'f', 0)
+    assert a.only == "" && a.junk.len() == 3
 }

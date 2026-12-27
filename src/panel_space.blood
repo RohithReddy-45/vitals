@@ -1,4 +1,4 @@
-/// The space explorer: a ranked list beside a treemap, plus largest files, types and cleanup.
+/// The space explorer: a ranked list beside a treemap, plus largest files and types.
 namespace vitals
 
 /// A treemap cell: which node, its rectangle and its rank among its siblings.
@@ -192,7 +192,7 @@ fn paint_types(mut g: terminal.Grid, a: App, t: Theme, outer: Rect) {
 
 /// A turning ring with the running totals while the disk is walked.
 pub fn paint_scanning(mut g: terminal.Grid, a: App, t: Theme, body: Rect) {
-    let r = card(mut g, t, body, 0xF024B, if a.tab == TAB_MODULES { "node_modules" } else { "space" }, "", t.accent)
+    let r = card(mut g, t, body, 0xF024B, if a.tab == TAB_CLEAN { "cleanup" } else { "space" }, "", t.accent)
     if r.h < 5 { return }
     if !a.scanning {
         put_center(mut g, r.x, r.w, r.y + r.h / 2, "press r to scan ${a.home}", strong(t.accent, t.panel))
@@ -228,7 +228,7 @@ pub fn paint_space(mut g: terminal.Grid, mut a: App, t: Theme, body: Rect) {
     // The view switcher and a one-line summary of the scan.
     fill(mut g, box_at(0, body.y, body.w, 1), t.bg)
     let x = 1u64
-    let names = ["tree", "largest files", "by type", "cleanup"]
+    let names = ["tree", "largest files", "by type"]
     for i in 0..names.len() {
         let start = x
         if i == a.space_view {
@@ -263,12 +263,7 @@ pub fn paint_space(mut g: terminal.Grid, mut a: App, t: Theme, body: Rect) {
         }
     } else if a.space_view == SPACE_LARGEST {
         paint_list(mut g, mut a, t, area, 0xF0214, "largest files", "anywhere under ${a.tree.root}")
-    } else if a.space_view == SPACE_TYPES {
-        paint_types(mut g, a, t, area)
     } else {
-        let sum = 0u64
-        for n in a.rows { sum += a.tree.nodes[n].size }
-        let s = human(sum)
-        paint_list(mut g, mut a, t, area, 0xF0A7A, "rebuildable folders  ${s}", "caches and build output; check before removing")
+        paint_types(mut g, a, t, area)
     }
 }

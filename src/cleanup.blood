@@ -1,0 +1,278 @@
+/// Folders that can be rebuilt or downloaded again: which ones a scan found, how long their
+/// projects have been untouched, and removing them for good.
+namespace vitals
+
+pub const MODULES: str = "node_modules"
+
+/// Files looked at in each project to find its newest change.
+pub const AGE_LOOKS: u64 = 2000
+
+pub const UNKNOWN_AGE: u64 = 1_000_000
+
+/// A folder smaller than this is not worth listing, unless it is a `node_modules` of your own.
+/// (Zero would not do: on ext4 even an empty folder takes 4 KiB.)
+pub const WORTH_DELETING: u64 = 1_048_576
+
+/// Archives stamp files with stand-in dates (npm uses 1985), which say nothing about anyone's work.
+pub const FIRST_REAL_DATE: u64 = 631_152_000
+
+pub struct Junk {
+    node: u64
+    /// The folder's own name, which is also what the list can be narrowed to.
+    name: str = ""
+    /// Days since anything in the project around it changed.
+    days: u64 = UNKNOWN_AGE
+    /// Looks like part of an installed program rather than a project you work on.
+    careful: bool = false
+}
+
+/// The folder names that are ever offered. Nothing else is ever deleted.
+pub fn is_junk_name(name: str) -> bool {
+    match name {
+        "node_modules" | ".next" | ".nuxt" | ".svelte-kit" | ".turbo" | ".parcel-cache" | "target" | ".gradle" | "build"
+            | "dist" | ".venv" | "venv" | "__pycache__" | ".pytest_cache" | ".mypy_cache" | ".ruff_cache" | "DerivedData"
+            | "_cacache" | ".zig-cache" | "zig-out" => true,
+        _ => false,
+    }
+}
+
+priv fn present(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.exists(path)) {
+        .Ok(found) => found,
+        .Err(_) => false,
+    }
+}
+
+priv fn any_of(dir: str, files: [str]) -> bool needs { std.sys.Fs } {
+    for f in files {
+        if present("${dir}/${f}") { return true }
+    }
+    false
+}
+
+/// What a folder's name alone does not prove: that the thing which rebuilds it is there.
+/// `build` and `dist` also have to be ignored by Git (see `git_allows`).
+pub fn proven(project: str, name: str) -> bool needs { std.sys.Fs } {
+    match name {
+        "target" => any_of(project, ["Cargo.toml", "pom.xml"]),
+        ".next" | ".nuxt" | ".svelte-kit" | ".turbo" | ".parcel-cache" => any_of(project, ["package.json"]),
+        ".gradle" => any_of(project, ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]),
+        ".zig-cache" | "zig-out" => any_of(project, ["build.zig"]),
+        ".venv" | "venv" => present("${project}/${name}/pyvenv.cfg"),
+        "build" | "dist" => any_of(project, ["package.json", "build.gradle", "build.gradle.kts", "Cargo.toml", "pyproject.toml", "setup.py", "CMakeLists.txt"]),
+        _ => is_junk_name(name),
+    }
+}
+
+/// Whether a repository holds `dir`.
+priv fn in_repository(dir: str) -> bool needs { std.sys.Fs } {
+    let at = dir.clone()
+    loop {
+        if present("${at}/.git") { return true }
+        let cut = 0u64
+        for i in 0..at.len() {
+            if at.byte(i) == '/' { cut = i }
+        }
+        if cut == 0 { return false }
+        at = at[0..cut].clone()
+    }
+}
+
+/// `git -C project args...`: its output, or `.None` if it failed or there is no git.
+priv fn git(project: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, project)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 5_000_000_000)
+    try {
+        let out = std.sys.Process.run(cmd)?
+        .Some(std.text.from_utf8_lossy(out.stdout))
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.sys.Nonzero { .. } => .None,
+    }
+}
+
+/// Git has the last word inside a repository: nothing it tracks is offered, and `build` and `dist`,
+/// which are often written by hand, only if it ignores them.
+pub fn git_allows(project: str, name: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let loose = name == "build" || name == "dist"
+    if !in_repository(project) { return !loose }
+    match git(project, ["ls-files", "--", name.clone()]) {
+        .Some(tracked) => { if tracked.trim().len() > 0 { return false } }
+        // Git could not say, so only the names that are never written by hand get through.
+        .None => return !loose,
+    }
+    if !loose { return true }
+    git(project, ["check-ignore", "-q", "--", name.clone()]) is .Some(_)
+}
+
+/// Whether `dir`, the folder holding the junk, is somewhere programs install themselves.
+pub fn installed_place(dir: str) -> bool {
+    for part in dir.split("/") {
+        if part.len() > 1 && part.starts_with(".") { return true }
+        if part == "AppData" || part == "Library" || part.ends_with(".app") || part.starts_with("Program Files") { return true }
+    }
+    let whole = "${dir}/"
+    whole.starts_with("/usr/") || whole.starts_with("/opt/") || whole.starts_with("/nix/") || whole.starts_with("/snap/")
+}
+
+/// Whether a folder found at `below` (where it sits, relative to what was scanned) is not one
+/// anybody would choose to delete: it is already in a trash, it is inside a package manager's own
+/// store, or it is build output that only shares the name. A store or trash that is scanned by
+/// itself is listed as usual.
+pub fn not_offered(below: str) -> bool {
+    let before = ""
+    for part in below.split("/") {
+        let name = lower(part)
+        if name == ".trash" || name.starts_with(".trash-") || name == "$$recycle.bin" { return true }
+        if name == "trash" && before == "share" { return true }
+        if name == ".pnpm" || name == ".pnpm-store" || (name == "store" && before == "pnpm") { return true }
+        if name == "cmakefiles" { return true }
+        before = name
+    }
+    false
+}
+
+/// Seconds since 1970 of the newest change among the project's own files; 0 if there are none.
+priv fn newest_change(t: Tree, project: u64) -> u64 needs { std.sys.Fs } {
+    let newest = 0u64
+    let queue: Vec<u64> = [project]
+    let at = 0u64
+    let looked = 0u64
+    while at < queue.len() && looked < AGE_LOOKS {
+        let dir = queue[at]
+        at += 1
+        let from = t.nodes[dir].first
+        for i in from..from + t.nodes[dir].count {
+            if looked >= AGE_LOOKS { break }
+            // Build output and editor or tool state say nothing about the work itself.
+            if t.nodes[i].folded || is_junk_name(t.nodes[i].name) || t.nodes[i].name.starts_with(".") { continue }
+            looked += 1
+            if t.nodes[i].dir {
+                queue.push(i)
+                continue
+            }
+            match (try std.sys.Fs.lstat(path_of(t, i))) {
+                .Ok(st) => {
+                    if st.modified.ns > 0 {
+                        let when = st.modified.ns.to_u64() / 1_000_000_000
+                        if when >= FIRST_REAL_DATE { newest = std.num.max(newest, when) }
+                    }
+                }
+                .Err(_) => {}
+            }
+        }
+    }
+    newest
+}
+
+/// The outermost rebuildable folders of a scanned tree. `now` is in seconds since 1970.
+pub fn find_junk(t: Tree, now: u64, mut skipped: u64) -> Vec<Junk> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<Junk> = []
+    // Set under a folder that is listed or left out, so nothing inside is listed again.
+    let inside: Vec<bool> = Vec.filled(t.nodes.len(), false)
+    for i in 1..t.nodes.len() {
+        let parent = t.nodes[i].parent
+        inside[i] = inside[parent]
+        if inside[i] || !t.nodes[i].dir || t.nodes[i].skipped { continue }
+        let name = t.nodes[i].name.clone()
+        if !is_junk_name(name) { continue }
+        let project = path_of(t, parent)
+        let below = if project.len() > t.root.len() { project[t.root.len()..project.len()].clone() } else { "" }
+        let modules = name == MODULES
+        let has_manifest = modules && present("${project}/package.json")
+        // A folder that only shares the name is searched like any other.
+        if !modules && !proven(project, name) { continue }
+        if not_offered(below) {
+            inside[i] = true
+            if modules { skipped += 1 }
+            continue
+        }
+        let careful = installed_place(project) || (modules && !has_manifest)
+        if t.nodes[i].size < WORTH_DELETING && (careful || !modules) {
+            inside[i] = true
+            continue
+        }
+        if !git_allows(project, name) { continue }
+        inside[i] = true
+        let newest = newest_change(t, parent)
+        let days = if newest == 0 { UNKNOWN_AGE } else { (now - std.num.min(newest, now)) / 86400 }
+        out.push(Junk { node: i, name: name.clone(), days, careful })
+    }
+    out
+}
+
+/// The nodes of the folders still there, biggest first or longest untouched first, narrowed to
+/// those called `only` unless that is empty.
+pub fn junk_rows(t: Tree, by_age: bool, only: str) -> Vec<u64> {
+    let order: Vec<(u64, u64, u64)> = []
+    for j in t.junk {
+        if t.nodes[j.node].gone || (only.len() > 0 && j.name != only) { continue }
+        // A project of unknown age goes last, not first.
+        let age = if !by_age || j.days == UNKNOWN_AGE { 0 } else { j.days + 1 }
+        order.push((age, t.nodes[j.node].size, j.node))
+    }
+    order.sort_by { a, b => if a.0 == b.0 { b.1.cmp(a.1) } else { b.0.cmp(a.0) } }
+    let out: Vec<u64> = []
+    for entry in order { out.push(entry.2) }
+    out
+}
+
+/// The folder names on the list, the one taking the most space first.
+pub fn junk_names(t: Tree) -> Vec<str> {
+    let totals: Vec<(u64, str)> = []
+    for j in t.junk {
+        if t.nodes[j.node].gone { continue }
+        let seen = false
+        for i in 0..totals.len() {
+            if totals[i].1 == j.name {
+                totals[i].0 += t.nodes[j.node].size
+                seen = true
+                break
+            }
+        }
+        if !seen { totals.push((t.nodes[j.node].size, j.name.clone())) }
+    }
+    totals.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<str> = []
+    for entry in totals { out.push(entry.1.clone()) }
+    out
+}
+
+pub fn junk_of(t: Tree, node: u64) -> Junk {
+    for j in t.junk {
+        if j.node == node { return Junk { node, name: j.name.clone(), days: j.days, careful: j.careful } }
+    }
+    Junk { node, careful: true }
+}
+
+/// Deletes a rebuildable folder and everything in it, after checking again that it is one. Links
+/// inside are removed, never followed. Returns why it could not, or "" when it is gone.
+pub fn remove_junk(path: str, mounts: Vec<MountPoint>) -> str needs { std.sys.Fs, std.sys.Process } {
+    let cut = 0u64
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { cut = i }
+    }
+    if cut == 0 { return "not a folder that can be rebuilt" }
+    let project = path[0..cut].clone()
+    let name = path[cut + 1..path.len()].clone()
+    if !is_junk_name(name) { return "not a folder that can be rebuilt" }
+    match (try std.sys.Fs.lstat(path)) {
+        .Ok(st) => {
+            if !(st.kind is .Dir) { return "it is no longer a folder" }
+        }
+        .Err(_) => return "it is no longer there",
+    }
+    // A `node_modules` needs no manifest to be what it says; the rest do, still.
+    if name != MODULES && !proven(project, name) { return "what rebuilds it is no longer there" }
+    if !git_allows(project, name) { return "git tracks files in it, or no longer ignores it" }
+    for m in mounts {
+        if within(m.dir, path) { return "another filesystem is mounted inside it" }
+    }
+    match (try std.sys.Fs.remove_tree(path)) {
+        .Ok(_) => "",
+        .Err(_) => "some of it could not be deleted (permissions?)",
+    }
+}

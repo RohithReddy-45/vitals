@@ -21,6 +21,7 @@ pub struct Options {
     theme: str = ""
     plain: bool = false
     modules: bool = false
+    cleanup: bool = false
     update: bool = false
     glass: bool = false
     bad: str = ""
@@ -61,6 +62,7 @@ pub fn parse_options(args: Vec<str>) -> Options {
             "--themes" => { o.themes = true },
             "--plain" => { o.plain = true },
             "--node-modules" => { o.modules = true },
+            "--cleanup" => { o.cleanup = true },
             "--see-through" => { o.glass = true },
             "--theme" => {
                 if theme_index(value) is .Some(_) {
@@ -109,7 +111,8 @@ usage: vitals [options] [DIR]    open the monitor (DIR: open Space and scan it)
        vitals --dump [1-9] [--size WxH] [DIR]
                                  print one frame as plain text and exit
 
-  --node-modules  find node_modules folders under DIR (default: here) and delete them
+  --cleanup       find rebuildable folders under DIR (default: here) and delete them
+  --node-modules  the same, showing node_modules only
   --theme NAME    start with a theme, e.g. --theme nord or --theme rose-pine
   --themes        list the themes
   --plain         no Nerd Font icons
@@ -155,7 +158,7 @@ fn scanner(
             .Remove { paths } => {
                 let mounts = mount_table()
                 for path in paths {
-                    let why = if prog.cancel.load(std.sync.Ordering.SeqCst) { "stopped" } else { remove_modules(path, mounts) }
+                    let why = if prog.cancel.load(std.sync.Ordering.SeqCst) { "stopped" } else { remove_junk(path, mounts) }
                     // Waits for room; closing the channel on the way out releases it.
                     let _ = results.send(.Removed { path: path.clone(), why })
                 }
@@ -335,10 +338,11 @@ fn dump(
     a.data.volumes = read_volumes()
     a.data.ports = read_ports(a.data.procs, [])
     a.tab = o.tab
-    if o.modules { a.tab = TAB_MODULES }
-    if a.tab == TAB_SPACE || a.tab == TAB_MODULES {
+    if o.modules || o.cleanup { a.tab = TAB_CLEAN }
+    if o.modules { a.only = MODULES.clone() }
+    if a.tab == TAB_SPACE || a.tab == TAB_CLEAN {
         let prog = Progress.new()
-        let root = if o.path.len() > 0 { resolve_dir(o.path) } else if o.modules { resolve_dir(".") } else { a.home.clone() }
+        let root = if o.path.len() > 0 { resolve_dir(o.path) } else if o.modules || o.cleanup { resolve_dir(".") } else { a.home.clone() }
         a.adopt_tree(scan(root, prog))
     }
     let u = terminal.Screen.new(terminal.look_from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark), o.cols.to_u16(), o.rows.to_u16())
@@ -418,9 +422,10 @@ pub fn main() -> u8 {
         let spent: std.sync.Channel<Tree> = std.sync.Channel.new(8)
         scope {
             let worker = fork { scanner(requests, results, spent, prog) }
-            if o.path.len() > 0 || o.modules {
+            if o.path.len() > 0 || o.modules || o.cleanup {
                 let root = resolve_dir(if o.path.len() > 0 { o.path } else { "." })
-                a.tab = if o.modules { TAB_MODULES } else { TAB_SPACE }
+                a.tab = if o.modules || o.cleanup { TAB_CLEAN } else { TAB_SPACE }
+                if o.modules { a.only = MODULES.clone() }
                 a.scanning = true
                 a.scan_root = root.clone()
                 let _ = requests.try_send(.Scan(move root))
