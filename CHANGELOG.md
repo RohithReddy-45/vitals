@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-27)
 
 - The `node_modules` panel is now **cleanup**: it also lists `target`, `.venv`, build output and
   caches, only with proof that each can be rebuilt and never anything Git tracks. `f` shows one kind
