@@ -1,4 +1,4 @@
-"""Invents a developer's home directory for the Space and node_modules panels.
+"""Invents a developer's home directory for the Space and cleanup panels.
 
 Blocks are allocated, not written.
 """
@@ -41,6 +41,15 @@ def project(path, days, packages, high=120):
             os.utime(os.path.join(folder, name), (edited, edited))
 
 
+def aged(path, days, skip):
+    """Dates a project's own files `days` back, leaving out its rebuildable folder."""
+    edited = time.time() - days * 86400
+    for folder, folders, files in os.walk(os.path.join(HOME, path)):
+        folders[:] = [f for f in folders if f != skip]
+        for name in files:
+            os.utime(os.path.join(folder, name), (edited, edited))
+
+
 project("projects/webshop", 1, 0)
 project("projects/dashboard", 12, 0)
 project("projects/mobile-app", 40, 190)
@@ -61,3 +70,15 @@ for name, size in (("distro.iso", 340), ("assets.zip", 80), ("backup.tar.zst", 1
     make(f"downloads/{name}", size * MB)
 many(".cache/pip/wheels", 90, "whl", 200 * KB, 4 * MB)
 many("documents", 70, "pdf", 40 * KB, 2 * MB)
+
+# Things other than node_modules that can be rebuilt, each with what proves it.
+make("projects/api/Cargo.toml", 2 * KB)
+aged("projects/api", 20, "target")
+make("projects/model/.venv/pyvenv.cfg", 1 * KB)
+many("projects/model/.venv/lib/python3.13/site-packages/torch", 40, "so", 4 * MB, 11 * MB)
+many("projects/model/train", 10, "py", 2 * KB, 20 * KB)
+aged("projects/model", 140, ".venv")
+make("projects/site/package.json", 2 * KB)
+many("projects/site/.next/cache/webpack", 24, "pack", 3 * MB, 8 * MB)
+many("projects/site/pages", 12, "tsx", 2 * KB, 20 * KB)
+aged("projects/site", 60, ".next")

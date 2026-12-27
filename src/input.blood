@@ -110,7 +110,10 @@ priv fn chosen_process(mut a: App) -> Option<(u64, str)> {
             return .None
         }
         let port = a.data.ports[i].port
-        return .Some((a.data.ports[i].pid, "${a.data.ports[i].owner}, holding port ${port}"))
+        // The owner is listed as "name (pid)", and the dialog says the pid itself.
+        let pid = a.data.ports[i].pid
+        let name = a.data.ports[i].owner.replace(" (${pid})", "")
+        return .Some((pid, "${name}, holding port ${port}"))
     }
     .None
 }

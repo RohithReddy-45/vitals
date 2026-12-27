@@ -178,7 +178,8 @@ priv fn paint_confirm(mut g: terminal.Grid, a: App, t: Theme, cols: u64, rows: u
         }
     }
     let tall = if third.len() > 0 { 8u64 } else { 7 }
-    let r = dialog(mut g, t, cols, rows, std.num.max(std.num.min(width(first) + 6, 90), 70), tall, title, t.bad)
+    let longest = std.num.max(width(first), std.num.max(width(second), width(third)))
+    let r = dialog(mut g, t, cols, rows, std.num.max(std.num.min(longest + 6, 90), 70), tall, title, t.bad)
     let _ = put(mut g, r.x, r.y, r.w, keep_end(first, r.w), strong(t.title, t.panel))
     let _ = put(mut g, r.x, r.y + 1, r.w, second, ink(t.text, t.panel))
     let _ = put(mut g, r.x, r.y + 2, r.w, third, strong(t.bad, t.panel))

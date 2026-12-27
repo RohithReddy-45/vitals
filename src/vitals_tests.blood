@@ -713,7 +713,8 @@ test "node_modules: sorting, marking and deleting only after a y" {
 
     let _ = on_key(mut a, 'x', 0)
     assert a.confirm is .Remove { .. }
-    assert frame(mut a, 100, 30).contains("delete for good")
+    let asked = frame(mut a, 100, 30)
+    assert asked.contains("delete for good") && asked.contains("to get it back.")
     assert on_key(mut a, 'n', 0) is .None
     assert a.confirm is .None && a.marked.len() == 2
 
@@ -1317,7 +1318,7 @@ test "a port's process can be ended from the list, after a y" {
     let _ = on_key(mut a, terminal.KEY_DOWN, 0)
     let _ = on_key(mut a, 'x', 0)
     assert a.confirm is .Signal { .. }
-    assert frame(mut a, 120, 40).contains("holding port 3000")
+    assert frame(mut a, 120, 40).contains("node, holding port 3000  (pid 4000001)")
     let cmd = on_key(mut a, 'y', 0)
     let pid = match cmd {
         .Signal { pid, signal: _ } => pid,

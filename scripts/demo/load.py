@@ -23,6 +23,9 @@ loop("dd if=/dev/zero of=/tmp/io.bin bs=1M count=120 conv=fdatasync; sleep 3; rm
 # Something listening, for the ports list.
 loop("python3 -m http.server 3000 --bind 0.0.0.0 --directory /tmp")
 loop("python3 -m http.server 8080 --bind 127.0.0.1 --directory /tmp")
+# A forgotten dev server, for the demo to end from the ports list: started once, so it stays gone.
+subprocess.Popen(["python3", "-m", "http.server", "5173", "--bind", "0.0.0.0", "--directory", "/tmp"],
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 held = bytearray(600 * 1024 * 1024)
 held[::4096] = b"x" * len(held[::4096])
 for i in range(2):

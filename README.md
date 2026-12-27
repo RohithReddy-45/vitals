@@ -14,9 +14,9 @@ out what is filling its disk, without leaving the shell.
 > - It comes with no warranty (see the [license](LICENSE)). Do not rely on it where a mistake would
 >   be costly.
 
-[![vitals: dashboard, themes, disk explorer and node_modules cleanup](docs/media/vitals.webp)](docs/media/vitals-demo.mp4)
+[![vitals: dashboard, themes, disk explorer and cleanup](docs/media/vitals.webp)](docs/media/vitals-demo.mp4)
 
-[Watch the full demo](docs/media/vitals-demo.mp4) (2 minutes, recorded in a throwaway container
+[Watch the full demo](docs/media/vitals-demo.mp4) (2.5 minutes, recorded in a throwaway container
 with made-up files).
 
 ## Features
@@ -174,7 +174,7 @@ folder, and the space frees when you empty the trash.
 Panel `9` lists the folders under the scan that can be rebuilt or downloaded again. "Changed" is how
 long ago a file in the project around one was last edited.
 
-![The cleanup panel with two stale projects marked](docs/media/node_modules.png)
+![The cleanup panel with two stale projects marked](docs/media/cleanup.png)
 
 | Folder | Listed when |
 |---|---|
