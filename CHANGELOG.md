@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Builds with Blood 0.0.25.
+
 ## 0.4.0 (2026-12-27)
 
 - The `node_modules` panel is now **cleanup**: it also lists `target`, `.venv`, build output and

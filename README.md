@@ -87,13 +87,13 @@ Set `$env:VITALS_PURGE = '1'` first to delete your settings too.
 
 ### Build from source
 
-vitals is written in [Blood](https://github.com/anomalyco/blood). You need Blood 0.0.23 and Clang 16
+vitals is written in [Blood](https://github.com/anomalyco/blood). You need Blood 0.0.25 and Clang 16
 or newer. On Windows you also need the Visual Studio Build Tools and the Windows SDK, and Blood's
 `install.ps1` in place of the script below.
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.23
+sh install.sh --version 0.0.25
 export PATH="$HOME/.blood/bin:$PATH"
 
 git clone https://github.com/RohithReddy-45/vitals

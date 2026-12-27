@@ -5,11 +5,11 @@ reports from hardware and distributions we have not seen.
 
 ## Set up
 
-You need [Blood](https://github.com/anomalyco/blood) 0.0.23 and Clang 16 or newer.
+You need [Blood](https://github.com/anomalyco/blood) 0.0.25 and Clang 16 or newer.
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.23
+sh install.sh --version 0.0.25
 export PATH="$HOME/.blood/bin:$PATH"
 blood pkg fetch          # once, in the cloned repository
 ```
